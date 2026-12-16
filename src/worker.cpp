@@ -95,6 +95,7 @@ void Worker::Close() {
         ++engine.errors;
     }
     std::lock_guard lock(engine.mutex);
+    engine.FailCalls(cell.actor->Id());
     engine.names.erase(cell.actor->Name());
     engine.instances.erase(cell.actor->Id());
 }

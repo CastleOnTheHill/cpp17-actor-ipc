@@ -12,7 +12,7 @@ public:
     template <class T>
     MessageId Send(TypeId typeId, const T& payload, MessageId correlation = noCorrelation) const {
         detail::CheckPayload<T>();
-        return SendBytes(typeId, &payload, sizeof(T), correlation);
+        return SendBytes(typeId, std::addressof(payload), sizeof(T), correlation);
     }
 
 private:

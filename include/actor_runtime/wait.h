@@ -16,6 +16,7 @@ struct MessageKey {
 };
 class WaitSpec {
 public:
+    static constexpr size_t maxDepth = 32;
     static WaitSpec Message(MessageKey key);
     static WaitSpec Child(FiberId id);
     static WaitSpec Timer(std::chrono::steady_clock::time_point deadline);
@@ -29,6 +30,7 @@ private:
     explicit WaitSpec(WaitKind kind);
     WaitSpec(WaitKind kind, std::vector<WaitSpec> children);
     WaitKind kind;
+    size_t depth = 1;
     MessageKey key{};
     FiberId child = 0;
     std::chrono::steady_clock::time_point deadline{};

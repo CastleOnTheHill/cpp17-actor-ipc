@@ -89,23 +89,33 @@ static void CheckTimeout(Duration timeout) {
         throw RuntimeError(ArInvalidArgument);
 }
 
+ActorRef Engine::AssignIdentity(Actor& actor, std::string name) {
+    ActorRef ref(nextActor++);
+    if (name.empty()) {
+        name = "actor-" + std::to_string(ref.Id());
+        while (names.count(name)) {
+            ref = ActorRef(nextActor++);
+            name = "actor-" + std::to_string(ref.Id());
+        }
+    }
+    if (!ValidName(name))
+        throw RuntimeError(ArInvalidArgument);
+    if (names.count(name))
+        throw RuntimeError(ArNameInUse);
+    actor.self = ref;
+    actor.address = {config.name, std::move(name)};
+    return ref;
+}
+
 ActorRef Engine::Register(std::unique_ptr<Actor> actor, ActorOptions options) {
     if (!actor || actor->generation != epoch)
         throw RuntimeError(ArInvalidArgument);
     CheckTimeout(options.idleTimeout);
-    ActorRef ref(nextActor++);
-    auto& name = options.name;
-    if (name.empty())
-        name = "actor-" + std::to_string(ref.Id());
-    if (!ValidName(name))
-        throw RuntimeError(ArInvalidArgument);
-    actor->self = ref;
-    actor->address = {config.name, name};
     std::shared_ptr<Cell> cell;
     std::lock_guard lock(mutex);
     RequireRunning();
-    if (names.count(name))
-        throw RuntimeError(ArNameInUse);
+    auto ref = AssignIdentity(*actor, std::move(options.name));
+    const auto& name = actor->Name();
     if (instances.size() >= config.maxActors)
         throw RuntimeError(ArLimitReached);
     auto& worker = *workers[nextWorker++ % workers.size()];

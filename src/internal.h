@@ -8,6 +8,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <sys/stat.h>
 #include <thread>
 #include <ucontext.h>
 
@@ -26,7 +27,8 @@ struct WaitNode {
     explicit WaitNode(WaitSpec spec, const Fiber& owner);
     void Update(const Fiber& owner, const MessagePtr& message, Time now);
     bool Matches(const MessagePtr& message) const;
-    void Combine();
+    void UpdateChild(const Fiber& owner);
+    void UpdateBranches(const Fiber& owner, const MessagePtr& message, Time now);
     void Collect();
     Time NextDeadline() const;
     WaitSpec spec;
@@ -65,7 +67,11 @@ struct Fiber {
     void Suspend();
     void Resume();
     void Update(const MessagePtr& message, Time now);
-    void CancelChildren();
+    void Wake();
+    void RequestCancel();
+    void CancelDirectChildren();
+    void CancelDescendants();
+    std::list<FiberId>::iterator queuePosition;
     void Finish();
     Cell& cell;
     FiberId id;
@@ -99,7 +105,8 @@ struct Cell {
     std::optional<StopReason> stopping;
     std::deque<MessagePtr> mailbox;
     std::map<FiberId, std::unique_ptr<Fiber>> fibers;
-    std::deque<FiberId> ready;
+    std::list<FiberId> ready;
+    std::list<FiberId> parked;
     bool preferMessage = false;
 };
 
@@ -145,6 +152,7 @@ struct Transport {
     Transport& operator=(const Transport&) = delete;
     void Listen();
     void Close();
+    void ReleaseLock();
     void Send(const Destination& target, const Packet& packet);
     void Receive(std::vector<uint8_t>& buffer);
     Engine& engine;
@@ -152,12 +160,16 @@ struct Transport {
     int lockFd = -1;
     std::string path;
     std::string lockPath;
+    struct stat boundSocket{};
+    bool createdLock = false;
     std::thread thread;
     std::atomic<bool> closed{false};
 };
 
 struct Pending {
     Time deadline;
+    ActorId localTarget = 0;
+    bool stopped = false;
     std::condition_variable changed;
     MessagePtr response;
 };
@@ -176,6 +188,7 @@ struct Engine {
     void Start();
     void Stop();
     void RequireRunning() const;
+    ActorRef AssignIdentity(Actor& actor, std::string name);
     ActorRef Register(std::unique_ptr<Actor> actor, ActorOptions options);
     Cell* Lookup(ActorId id) const;
     Cell& Resolve(const Destination& target);
@@ -186,6 +199,8 @@ struct Engine {
     void Deliver(const Destination& target, const Packet& packet);
     MessagePtr Call(const ActorAddress& target, ArRequest request, Time deadline);
     void ReplyToCaller(MessagePtr message);
+    void BindCaller(const Packet& packet, ActorId actor);
+    void FailCalls(ActorId actor);
     void CheckPayloadSize(size_t size) const;
     Config config;
     uint64_t epoch;

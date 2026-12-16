@@ -35,24 +35,63 @@ void CheckDirectory() {
         (info.st_mode & 077) != 0)
         throw RuntimeError(ArIpcError);
 }
-int Claim(const std::string& lockPath) {
-    CheckDirectory();
-    int fd = ::open(lockPath.c_str(), O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_RDWR, 0600);
+bool SameFile(const std::string& path, const struct stat& expected) {
+    struct stat actual{};
+    return !::lstat(path.c_str(), &actual) && actual.st_dev == expected.st_dev &&
+           actual.st_ino == expected.st_ino;
+}
+
+int OpenLock(const std::string& path, bool& created) {
+    constexpr int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_RDWR;
+    int fd = ::open(path.c_str(), flags | O_CREAT | O_EXCL, 0600);
+    created = fd >= 0;
+    if (!created && errno == EEXIST)
+        fd = ::open(path.c_str(), flags);
     if (fd < 0)
         throw RuntimeError(ArIpcError);
-    if (::flock(fd, LOCK_EX | LOCK_NB)) {
-        ::close(fd);
-        throw RuntimeError(ArNameInUse);
-    }
+    return fd;
+}
+
+int Claim(const std::string& lockPath, bool& created) {
+    CheckDirectory();
+    int fd = OpenLock(lockPath, created);
     struct stat opened{};
-    if (::fstat(fd, &opened) || !opened.st_nlink) {
+    if (::fstat(fd, &opened) || !S_ISREG(opened.st_mode) || opened.st_size) {
+        ::close(fd);
+        throw RuntimeError(ArIpcError);
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) || !SameFile(lockPath, opened)) {
         ::close(fd);
         throw RuntimeError(ArNameInUse);
     }
     return fd;
 }
 
+void RemoveStaleSocket(int fd, const std::string& path, const sockaddr_un& addr) {
+    struct stat node{};
+    if (::lstat(path.c_str(), &node)) {
+        if (errno == ENOENT)
+            return;
+        throw RuntimeError(ArIpcError);
+    }
+    if (!S_ISSOCK(node.st_mode))
+        throw RuntimeError(ArIpcError);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 ||
+        errno != ECONNREFUSED)
+        throw RuntimeError(ArNameInUse);
+    if (!SameFile(path, node) || ::unlink(path.c_str()))
+        throw RuntimeError(ArIpcError);
 }
+
+bool ValidRoute(const Header& header) {
+    if (!header.senderEpoch || !header.id || header.reserved)
+        return false;
+    if (!header.receiver)
+        return !header.receiverEpoch && ValidName(header.target);
+    return header.receiverEpoch && !header.target[0] && header.correlation;
+}
+}
+
 bool ValidFrame(const Header& header, size_t length, size_t maximum) {
     if (header.magic != signature || header.size > maximum)
         return false;
@@ -60,7 +99,7 @@ bool ValidFrame(const Header& header, size_t length, size_t maximum) {
         return false;
     if (header.source[47] || header.target[47])
         return false;
-    return ValidName(header.source) && (header.receiver || ValidName(header.target));
+    return ValidName(header.source) && ValidRoute(header);
 }
 
 Transport::Transport(Engine& engine) : engine(engine) {}
@@ -71,30 +110,41 @@ void Transport::Close() {
     closed = true;
     if (thread.joinable())
         thread.join();
-    if (socketFd >= 0)
+    if (socketFd >= 0) {
+        if (boundSocket.st_ino && SameFile(path, boundSocket))
+            ::unlink(path.c_str());
         ::close(std::exchange(socketFd, -1));
-    if (lockFd >= 0) {
-        ::unlink(path.c_str());
-        ::unlink(lockPath.c_str());
-        ::close(std::exchange(lockFd, -1));
     }
+    ReleaseLock();
+}
+
+void Transport::ReleaseLock() {
+    if (lockFd < 0)
+        return;
+    struct stat lock{};
+    if (createdLock && !::fstat(lockFd, &lock) && SameFile(lockPath, lock))
+        ::unlink(lockPath.c_str());
+    ::close(std::exchange(lockFd, -1));
 }
 
 void Transport::Listen() {
     path = Path(engine.config.name);
     auto addr = Address(path);
     lockPath = Directory() + "/" + engine.config.name + ".lock";
-    lockFd = Claim(lockPath);
-    ::unlink(path.c_str());
+    lockFd = Claim(lockPath, createdLock);
     socketFd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
     if (socketFd < 0)
         throw RuntimeError(ArIpcError);
-    ::fcntl(socketFd, F_SETFD, FD_CLOEXEC);
+    if (::fcntl(socketFd, F_SETFD, FD_CLOEXEC))
+        throw RuntimeError(ArIpcError);
+    RemoveStaleSocket(socketFd, path, addr);
     int capacity = static_cast<int>(engine.config.maxMessageSize + sizeof(Header) + 1024);
     ::setsockopt(socketFd, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity));
     int receiveCapacity = 128 * 1024;
     ::setsockopt(socketFd, SOL_SOCKET, SO_RCVBUF, &receiveCapacity, sizeof(receiveCapacity));
     if (::bind(socketFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
+        throw RuntimeError(ArIpcError);
+    if (::lstat(path.c_str(), &boundSocket))
         throw RuntimeError(ArIpcError);
     std::vector<uint8_t> storage(sizeof(Header) + engine.config.maxMessageSize + 1);
     thread = std::thread([this, buffer = std::move(storage)]() mutable {

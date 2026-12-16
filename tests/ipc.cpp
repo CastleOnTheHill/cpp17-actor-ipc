@@ -125,6 +125,8 @@ static void Parallel(ArAddress target) {
 static void ValidateHeader() {
     detail::Header header{};
     header.magic = detail::signature;
+    header.senderEpoch = 1;
+    header.id = 1;
     auto valid = [&] { return detail::ValidFrame(header, sizeof(header), 4096); };
     Check(!valid());
     header.source[0] = 'x';
@@ -158,6 +160,8 @@ static void InvalidFrames(const std::string& name) {
     }
     detail::Header header{};
     header.magic = detail::signature;
+    header.senderEpoch = 1;
+    header.id = 1;
     header.source[0] = 'x';
     header.target[0] = 'y';
     Check(::sendto(fd, &header, sizeof(header), 0, reinterpret_cast<sockaddr*>(&address),

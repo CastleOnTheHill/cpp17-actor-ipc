@@ -62,7 +62,7 @@ public:
     MessageId Send(const ActorAddress& target, TypeId typeId, const T& payload,
                    MessageId correlation = noCorrelation) const {
         detail::CheckPayload<T>();
-        return SendBytes(target, typeId, &payload, sizeof(T), correlation);
+        return SendBytes(target, typeId, std::addressof(payload), sizeof(T), correlation);
     }
 
 private:

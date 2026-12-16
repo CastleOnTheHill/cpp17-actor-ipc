@@ -64,12 +64,14 @@ AddSuite(lifecycle tests/lifecycle.cpp)
 AddSuite(wait_semantics tests/wait.cpp)
 AddSuite(boundaries tests/boundaries.cpp)
 AddSuite(asan_lifetime tests/asan_lifetime.cpp)
+AddSuite(adversarial tests/adversarial.cpp)
 if(AR_COVERAGE)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_custom_target(coverage
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/coverage.py
             ${CMAKE_CURRENT_BINARY_DIR} $<TARGET_FILE:asan_fiber> $<TARGET_FILE:order_fulfillment>
             $<TARGET_FILE:ipc> $<TARGET_FILE:lifecycle> $<TARGET_FILE:wait_semantics> $<TARGET_FILE:boundaries> $<TARGET_FILE:asan_lifetime>
-        DEPENDS asan_fiber order_fulfillment ipc lifecycle wait_semantics boundaries asan_lifetime
+            $<TARGET_FILE:adversarial>
+        DEPENDS asan_fiber order_fulfillment ipc lifecycle wait_semantics boundaries asan_lifetime adversarial
         USES_TERMINAL VERBATIM)
 endif()

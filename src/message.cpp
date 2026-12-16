@@ -72,13 +72,34 @@ void Engine::Deliver(const Destination& target, const Packet& packet) {
     if (cell.mailbox.size() >= config.maxMailboxSize)
         throw RuntimeError(ArMailboxFull);
     cell.mailbox.push_back(std::move(message));
+    BindCaller(packet, cell.actor->Id());
     cell.lastMessage = Clock::now();
     cell.owner.changed.notify_one();
 }
 
+void Engine::BindCaller(const Packet& packet, ActorId actor) {
+    if (packet.source.actor != anonymousId || packet.source.epoch != epoch)
+        return;
+    auto found = calls.find(packet.id);
+    if (found != calls.end())
+        found->second->localTarget = actor;
+}
+
+void Engine::FailCalls(ActorId actor) {
+    auto now = Clock::now();
+    for (auto& entry : calls) {
+        auto& pending = *entry.second;
+        if (pending.localTarget == actor && !pending.response && now < pending.deadline) {
+            pending.stopped = true;
+            pending.changed.notify_one();
+        }
+    }
+}
+
 void Engine::ReplyToCaller(MessagePtr message) {
     auto it = calls.find(message->CorrelationId());
-    if (it == calls.end() || it->second->response || Clock::now() >= it->second->deadline) {
+    if (it == calls.end() || it->second->stopped || it->second->response ||
+        Clock::now() >= it->second->deadline) {
         ++dropped;
         return;
     }
@@ -101,7 +122,8 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
     try {
         RoutePacket({target}, packet);
         std::unique_lock lock(mutex);
-        pending.changed.wait_until(lock, deadline, [&] { return stopping || pending.response; });
+        pending.changed.wait_until(lock, deadline,
+                                   [&] { return stopping || pending.stopped || pending.response; });
         calls.erase(packet.id);
         if (!pending.response)
             RequireRunning();
@@ -111,7 +133,7 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
         throw;
     }
     if (!pending.response)
-        throw RuntimeError(ArTimeout);
+        throw RuntimeError(pending.stopped ? ArActorStopped : ArTimeout);
     return std::move(pending.response);
 }
 }

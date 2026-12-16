@@ -34,9 +34,15 @@ static std::any Contract(Context& context) {
     return {};
 }
 static std::any Nested(Context& context) {
-    auto first = context.Spawn(Park);
-    auto second = context.Spawn(Park);
-    context.Await(Wait::Timer(Clock::now() + 5ms));
+    auto first = context.Spawn([](Context& child) {
+        child.Self().Send(81);
+        return Park(child);
+    });
+    auto second = context.Spawn([](Context& child) {
+        child.Self().Send(82);
+        return Park(child);
+    });
+    context.Await(Wait::All({Wait::Message({81}), Wait::Message({82})}));
     context.Self().Send(80);
     auto joined = context.Await(
         Wait::All({Wait::Any({Wait::Child(first), Wait::Timer(Clock::now() + 2s)}),
@@ -50,13 +56,14 @@ static std::any Nested(Context& context) {
 static std::any Cooperate(Context& context) {
     auto child = context.Spawn([&context](Context& other) {
         Throws<std::logic_error>([&] { context.Cancel(1); });
+        other.Self().Send(83);
         auto result = other.Await(Wait::AllSettled({Wait::Message({7})}));
         Check(result.reason == Reason::Cancelled);
         Check(other.Await(Wait::Message({8})).reason == Reason::Cancelled);
         Throws<OperationCancelled>([&] { other.Spawn(Park); });
         return 5;
     });
-    context.Await(Wait::Timer(Clock::now() + 5ms));
+    context.Await(Wait::Message({83}));
     Check(context.Cancel(child));
     Check(context.Await(Wait::Child(child)).As<int>() == 5);
     return {};

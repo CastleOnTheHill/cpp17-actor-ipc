@@ -60,14 +60,14 @@ public:
         detail::CheckPayload<T>();
         if (Size() != sizeof(T))
             return false;
-        std::memcpy(&output, Data(), sizeof(T));
+        std::memcpy(std::addressof(output), Data(), sizeof(T));
         return true;
     }
 
     MessageId Reply(TypeId typeId) const;
     template <class T> MessageId Reply(TypeId typeId, const T& payload) const {
         detail::CheckPayload<T>();
-        return ReplyBytes(typeId, &payload, sizeof(T));
+        return ReplyBytes(typeId, std::addressof(payload), sizeof(T));
     }
 
 private:

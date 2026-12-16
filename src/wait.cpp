@@ -7,6 +7,10 @@ WaitSpec::WaitSpec(WaitKind kind, std::vector<WaitSpec> children)
     : kind(kind), children(std::move(children)) {
     if (this->children.empty())
         throw std::invalid_argument("Empty wait");
+    for (const auto& branch : this->children)
+        depth = std::max(depth, branch.depth + 1);
+    if (depth > maxDepth)
+        throw std::length_error("Wait tree too deep");
 }
 WaitSpec WaitSpec::Message(MessageKey key) {
     WaitSpec spec(WaitKind::Message);
@@ -44,6 +48,8 @@ namespace detail {
 WaitNode::WaitNode(WaitSpec input, const Fiber& owner) : spec(std::move(input)) {
     if (spec.kind == WaitKind::Child && !owner.children.count(spec.child))
         throw std::invalid_argument("Unknown child");
+    if (spec.depth > 1 && spec.children.empty())
+        throw std::invalid_argument("Empty composite wait");
     auto inputs = std::move(spec.children);
     branches.reserve(inputs.size());
     for (auto& part : inputs)
@@ -69,37 +75,45 @@ void WaitNode::Update(const Fiber& owner, const MessagePtr& message, Time now) {
         done = now >= spec.deadline;
         result.reason = WakeReason::Timeout;
         return;
-    case WaitKind::Child: {
-        const auto& completion = owner.children.at(spec.child).completion;
-        done = completion.has_value();
-        if (done)
-            result = *completion;
+    case WaitKind::Child:
+        UpdateChild(owner);
         return;
-    }
     default:
-        for (auto& branch : branches)
-            branch.Update(owner, message, now);
-        Combine();
+        UpdateBranches(owner, message, now);
     }
 }
 
-void WaitNode::Combine() {
-    if (spec.kind == WaitKind::Any) {
-        for (size_t index = 0; index < branches.size(); ++index) {
-            if (!branches[index].done)
-                continue;
-            result = std::move(branches[index].result);
+void WaitNode::UpdateChild(const Fiber& owner) {
+    const auto& completion = owner.children.at(spec.child).completion;
+    if (!completion)
+        return;
+    done = true;
+    try {
+        result = *completion;
+    } catch (...) {
+        result.reason = WakeReason::Error;
+        result.error = std::current_exception();
+    }
+}
+
+void WaitNode::UpdateBranches(const Fiber& owner, const MessagePtr& message, Time now) {
+    bool complete = true;
+    for (size_t index = 0; index < branches.size(); ++index) {
+        auto& branch = branches[index];
+        branch.Update(owner, message, now);
+        if (!branch.done) {
+            complete = false;
+        } else if (spec.kind == WaitKind::Any) {
+            result = std::move(branch.result);
             result.branchIndex = index;
             done = true;
             return;
         }
-        return;
     }
-    for (const auto& branch : branches)
-        if (!branch.done)
-            return;
-    done = true;
-    Collect();
+    if (complete) {
+        Collect();
+        done = true;
+    }
 }
 
 void WaitNode::Collect() {
