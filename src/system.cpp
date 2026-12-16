@@ -1,0 +1,277 @@
+#include "internal.h"
+#include <cstdlib>
+#include <unistd.h>
+
+namespace actor_runtime::detail {
+static std::shared_ptr<Engine> running;
+static std::mutex lifecycle;
+static std::atomic<ActorId> nextActor{anonymousId + 1};
+
+std::shared_ptr<Engine> Acquire() {
+    auto engine = std::atomic_load(&running);
+    if (!engine)
+        throw RuntimeError(ArNotRunning);
+    return engine;
+}
+
+bool ValidName(std::string_view name) {
+    if (name.empty() || name.size() > 47)
+        return false;
+    return name.find_first_not_of(
+               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") ==
+           std::string_view::npos;
+}
+
+static bool InvalidSystemName(const Config& config) {
+    if (!config.enableIpc && config.name.empty())
+        return false;
+    return !ValidName(config.name);
+}
+static void Validate(const Config& config) {
+    if (InvalidSystemName(config))
+        throw RuntimeError(ArInvalidArgument);
+    if (!config.workerCount || config.fiberStackSize < 65536 || config.fiberStackSize > (1U << 30))
+        throw RuntimeError(ArInvalidArgument);
+    if (!config.maxMessageSize || config.maxMessageSize > 65536)
+        throw RuntimeError(ArInvalidArgument);
+}
+
+Engine::Engine(Config config)
+    : config(std::move(config)),
+      epoch(static_cast<uint64_t>(Clock::now().time_since_epoch().count()) ^
+            (static_cast<uint64_t>(::getpid()) << 32)),
+      transport(*this) {
+    Validate(this->config);
+    pool = std::make_shared<PayloadPool>(this->config.cachedBuffersPerSize);
+    for (size_t i = 0; i < this->config.workerCount; ++i)
+        workers.emplace_back(std::make_unique<Worker>(*this));
+}
+
+void Engine::Start() {
+    try {
+        if (config.enableIpc)
+            transport.Listen();
+        for (auto& worker : workers)
+            worker->thread = std::thread(&Worker::Run, worker.get());
+    } catch (...) {
+        Stop();
+        throw;
+    }
+}
+
+void Engine::Stop() {
+    {
+        std::lock_guard lock(mutex);
+        stopping = true;
+        for (auto& entry : instances) {
+            auto& reason = entry.second->stopping;
+            if (!reason)
+                reason = StopReason::SystemShutdown;
+        }
+        for (auto& entry : calls)
+            entry.second->changed.notify_one();
+    }
+    transport.Close();
+    for (auto& worker : workers)
+        worker->changed.notify_one();
+    for (auto& worker : workers)
+        if (worker->thread.joinable())
+            worker->thread.join();
+}
+
+void Engine::RequireRunning() const {
+    if (stopping)
+        throw RuntimeError(ArSystemStopping);
+}
+
+static void CheckTimeout(Duration timeout) {
+    if (timeout.count() < 0 || timeout > std::chrono::hours(24 * 365 * 100))
+        throw RuntimeError(ArInvalidArgument);
+}
+
+ActorRef Engine::Register(std::unique_ptr<Actor> actor, ActorOptions options) {
+    if (!actor || actor->generation != epoch)
+        throw RuntimeError(ArInvalidArgument);
+    CheckTimeout(options.idleTimeout);
+    ActorRef ref(nextActor++);
+    auto& name = options.name;
+    if (name.empty())
+        name = "actor-" + std::to_string(ref.Id());
+    if (!ValidName(name))
+        throw RuntimeError(ArInvalidArgument);
+    actor->self = ref;
+    actor->address = {config.name, name};
+    std::shared_ptr<Cell> cell;
+    std::lock_guard lock(mutex);
+    RequireRunning();
+    if (names.count(name))
+        throw RuntimeError(ArNameInUse);
+    if (instances.size() >= config.maxActors)
+        throw RuntimeError(ArLimitReached);
+    auto& worker = *workers[nextWorker++ % workers.size()];
+    cell = std::make_shared<Cell>(worker, std::move(actor), options.idleTimeout);
+    names.emplace(name, ref.Id());
+    try {
+        instances.emplace(ref.Id(), cell.get());
+        worker.actors.push_back(cell);
+    } catch (...) {
+        instances.erase(ref.Id());
+        names.erase(name);
+        throw;
+    }
+    worker.changed.notify_one();
+    return ref;
+}
+
+Cell* Engine::Lookup(ActorId id) const {
+    auto it = instances.find(id);
+    if (it == instances.end() || it->second->stopping)
+        return nullptr;
+    return it->second;
+}
+
+bool Engine::Configure(ActorRef ref, std::optional<Duration> timeout) {
+    std::lock_guard lock(mutex);
+    auto* cell = Lookup(ref.Id());
+    if (!cell)
+        return false;
+    if (timeout) {
+        CheckTimeout(*timeout);
+        cell->idleTimeout = *timeout;
+        cell->lastMessage = Clock::now();
+    } else {
+        cell->stopping = StopReason::Explicit;
+    }
+    cell->owner.changed.notify_one();
+    return true;
+}
+}
+
+namespace actor_runtime {
+using namespace detail;
+
+ActorSystem& ActorSystem::Shell() {
+    static ActorSystem system;
+    return system;
+}
+ActorSystem& ActorSystem::Start() {
+    return Start(Config{});
+}
+ActorSystem& ActorSystem::Start(Config config) {
+    if (workerThread)
+        throw std::logic_error("Start inside worker");
+    std::lock_guard lock(lifecycle);
+    if (IsRunning())
+        throw std::logic_error("Already running");
+    auto& system = Shell();
+    static const auto cleanup = std::atexit(&ActorSystem::Stop);
+    (void)cleanup;
+    auto engine = std::make_shared<Engine>(std::move(config));
+    engine->Start();
+    std::atomic_store(&running, std::move(engine));
+    return system;
+}
+
+void ActorSystem::Stop() {
+    if (workerThread)
+        throw std::logic_error("Stop inside worker");
+    std::lock_guard lock(lifecycle);
+    auto engine = std::atomic_load(&running);
+    if (!engine)
+        return;
+    engine->Stop();
+    std::atomic_store(&running, std::shared_ptr<Engine>{});
+}
+
+bool ActorSystem::IsRunning() {
+    return !!std::atomic_load(&running);
+}
+ActorSystem& ActorSystem::Instance() {
+    if (!IsRunning())
+        throw std::logic_error("Not running");
+    return Shell();
+}
+
+std::string ActorSystem::Name() const {
+    return Acquire()->config.name;
+}
+RuntimeStats ActorSystem::Stats() const {
+    auto engine = Acquire();
+    std::lock_guard lock(engine->mutex);
+    size_t count = engine->liveFibers;
+    return {engine->workers.size(), engine->instances.size(), count,
+            engine->liveStacks,     engine->switches,         engine->calls.size(),
+            engine->dropped,        engine->errors,           HasSanitizer()};
+}
+
+ActorRef ActorSystem::RegisterActor(std::unique_ptr<Actor> actor, ActorOptions options) {
+    return Acquire()->Register(std::move(actor), std::move(options));
+}
+ActorRef ActorSystem::Ref(ActorId id) const noexcept {
+    return ActorRef(id);
+}
+std::optional<ActorRef> ActorSystem::Find(std::string_view name) const {
+    auto engine = Acquire();
+    std::lock_guard lock(engine->mutex);
+    auto found = engine->names.find(name);
+    if (found == engine->names.end() || !engine->Lookup(found->second))
+        return {};
+    return ActorRef(found->second);
+}
+
+bool ActorSystem::StopActor(ActorRef ref) {
+    return Acquire()->Configure(ref, {});
+}
+bool ActorSystem::SetIdleTimeout(ActorRef ref, Duration timeout) {
+    return Acquire()->Configure(ref, timeout);
+}
+
+Actor::Actor() : generation(Acquire()->epoch) {}
+Actor::Actor(ActorSystem&) : Actor() {}
+ActorId Actor::Id() const noexcept {
+    return self.Id();
+}
+ActorRef Actor::Self() const noexcept {
+    return self;
+}
+const std::string& Actor::Name() const noexcept {
+    return address.name;
+}
+ActorAddress Actor::Address() const {
+    return address;
+}
+FiberId Actor::Start(CoroutineBody body) {
+    if (!currentCell || currentCell->actor.get() != this || currentCell->closing)
+        throw std::logic_error("Outside active actor");
+    return currentCell->Launch(std::move(body));
+}
+void Actor::SetIdleTimeout(Duration timeout) {
+    ActorSystem::Instance().SetIdleTimeout(self, timeout);
+}
+void Actor::StopSelf() {
+    ActorSystem::Instance().StopActor(self);
+}
+
+ActorRef::ActorRef(ActorId id) : id(id) {}
+ActorId ActorRef::Id() const noexcept {
+    return id;
+}
+ActorRef::operator bool() const noexcept {
+    return id != 0;
+}
+bool ActorRef::IsAlive() const {
+    auto engine = std::atomic_load(&running);
+    if (!engine)
+        return false;
+    std::lock_guard lock(engine->mutex);
+    return engine->Lookup(id);
+}
+ActorAddress ActorRef::Address() const {
+    auto engine = Acquire();
+    std::lock_guard lock(engine->mutex);
+    auto cell = engine->Lookup(id);
+    if (!cell)
+        throw RuntimeError(ArActorStopped);
+    return cell->actor->Address();
+}
+}

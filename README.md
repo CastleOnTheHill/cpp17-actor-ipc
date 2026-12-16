@@ -1,0 +1,127 @@
+# C++17 Actor IPC
+
+单机多进程 Actor 运行时。运行库只依赖 C++17、POSIX 线程、Unix 域数据报和有栈协程 `ucontext`。目标平台为 Linux/glibc，同时支持 macOS arm64 开发。旧工程可以单独保留。
+
+## 快速验证
+
+在本目录使用 CMake 3.16 及以上版本，安装支持 C++17 的 GCC 或 Clang。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+./build/order_fulfillment
+./build/ipc
+```
+
+`ipc` 自动启动另一个进程，两个进程各自创建名为 echo 的 Actor，测试双向请求、4096 字节消息和多线程同步调用。运行完成会关闭子进程。业务示例 [order_fulfillment.cpp](examples/order_fulfillment.cpp) 则在一个进程内使用 1 个和 4 个 worker 各跑四种订单结果。
+
+## 最小示例
+
+将本目录作为 CMake 子目录引入，链接目标 `actor_runtime`。由 C++ 主程序启动系统和注册 Actor，C 模块只需包含 [actor_runtime_c.h](include/actor_runtime/actor_runtime_c.h)。最终链接使用 C++ 链接器。
+
+```cpp
+#include "actor_runtime/actor_system.h"
+
+using namespace actor_runtime;
+using namespace std::chrono_literals;
+
+struct Reading {
+    int32_t value;
+};
+
+class Sensor final : public Actor {
+    void OnMessage(MessagePtr request) override {
+        Reading reading{};
+        if (request->Type() == 10 && request->Read(reading)) {
+            request->Reply(11, reading);
+        }
+    }
+};
+
+int main() {
+    ActorSystem::Config config;
+    config.name = "device";
+    config.enableIpc = true;
+    auto& system = ActorSystem::Start(config);
+    auto sensor = system.Spawn<Sensor>({"sensor", 60s});
+    system.SetIdleTimeout(sensor, 30s);
+
+    Reading request{42}, result{};
+    size_t size = sizeof(result);
+    uint32_t type = 0;
+    auto status = ArCall({"device", "sensor"}, 10, &request, sizeof(request),
+                         &type, &result, &size, 1000);
+    ActorSystem::Stop();
+    return status == ArOk && type == 11 && size == sizeof(result) && result.value == 42 ? 0 : 1;
+}
+```
+
+跨进程调用时，两边各启用 IPC，系统名需不同。请求方使用 `{"device","sensor"}`，目标进程必须在调用期间运行。C 端的实际调用见 [client.c](tests/client.c) 和 [protocol.h](tests/protocol.h)。
+
+## 对外约定
+
+| 需求 | 入口与行为 |
+|---|---|
+| 单例 | `ActorSystem::Start` 重复启动抛出逻辑错误，`Stop` 可重复调用。运行时工作线程不得调用这两个函数。 |
+| 本地实例 | `Spawn<T>` 或 `RegisterActor` 返回本地实例句柄。旧句柄在销毁后失效，重启和同名重建也不会复用它。 |
+| 逻辑地址 | `system.Send({systemName, actorName}, type, payload)` 按名寻址。系统名为空时发往本地。系统中的 Actor 名称唯一，省略时分配名称。 |
+| 名称规则 | 使用 1 至 47 个英文字母、数字、下划线、连字符或点。启用 IPC 后系统名必填。 |
+| 消息 | `Send` 允许无负载或一个 C 结构体。框架在返回前复制数据。接收者先检查 `Type()`，再用 `Read(out)` 校验长度并复制。 |
+| 回复 | `message->Reply(type, value)` 自动使用原请求的编号、源实例和系统世代。跨进程的 `Sender()` 为 0。外部 C++ 线程直接发送时没有可回复的 Actor，需要同步结果可用 `ArCall`。 |
+| 生命周期 | `OnStart`、`OnMessage`、协程及 `OnStop` 在固定 worker 上串行执行。停止请求立即拒收新消息，丢弃尚未分发的消息，协作取消协程，完成 `OnStop` 后释放名称。 |
+| 空闲回收 | 从注册、上次入队或上次配置时起计算。0 表示禁用。存在未分发消息或活跃协程时延迟回收。停止可调用 `StopSelf` 或 `StopActor`。 |
+| 观察和错误 | `Stats()` 提供活跃栈数、协程数、切栈数、在途调用数、丢弃和回调异常计数。回调异常交给 `OnCoroutineError`，编号 0 表示普通回调。 |
+
+C++ 消息发送失败会抛出 `RuntimeError`，可用 `Status()` 获取与 C 接口一致的错误码。程序错误还可能产生标准异常。回调和协程应当及时返回或让出执行权。永久阻塞会拖住该 worker 和停止过程。
+
+## C 接口
+
+每个系统留出编号 1 作为统一匿名发送端，以原始请求编号区分各线程的在途调用。该端点由运行时直接分发回复，无需单独线程、用户 Actor 注册或协程栈。
+
+- `ArSend` 异步发送。消息编号输出可传 NULL。成功表示已入本地队列或交给本机 IPC，远端接收及业务处理没有确认。
+- `ArCall` 只阻塞外部调用线程。超时时间单位为毫秒，0 表示不等待。工作线程调用返回 `ArWouldDeadlock`。系统停止时等待者收到 `ArSystemStopping`。超时后仍可能发生远端业务操作，迟到回复会丢弃。
+- 请求指针仅在长度为 0 时可以传 NULL。响应长度指针必填，调用前写入容量，成功或缓冲区不足时返回实际所需长度。容量不足返回 `ArBufferTooSmall`，没有部分拷贝。再次调用会发出新请求。
+- 未知远端系统在发送阶段可报错。远端目标不存在、队列已满、协议不匹配等接收侧错误会计入对方的丢弃统计，同步调用方可能超时。业务需要自行决定重试和去重。
+
+## 消息格式和资源
+
+负载为原始字节，双方共享 C 头文件、ABI、字节序、字段宽度和布局。应初始化所有传输字节并避免未定义的填充内容。禁止嵌套指针、句柄、引用和动态容器。C++ 会检查类类型、标准布局和可平凡复制，无法递归识别结构体中的指针，也无法从长度判断业务类型。C 调用方负责传入合法内存范围。
+
+Unix 域数据报使用当前有效用户的私有目录 `/tmp/actor17-<uid>`。绑定前锁定同名系统，检查帧标识、长度、名称和发送路径。适用于同一设备、同一用户下的可信进程。没有跨主机传输、持久化或交付重试。实际数据报上限还受操作系统缓冲区限制。
+
+| Config 字段 | 默认值 | 含义 |
+|---|---:|---|
+| workerCount | 2 | 工作线程数，至少 1 |
+| fiberStackSize | 256 KiB | 单栈映射按页取整，两端另有保护页。允许 64 KiB 至 1 GiB |
+| maxMessageSize | 4096 | 单条负载字节数，可配置 1 至 65536 |
+| maxMailboxSize | 256 | 每个 Actor 待分发消息数 |
+| maxActors | 1024 | 本地业务 Actor 数量 |
+| maxFibers | 256 | 同时存在的协程数 |
+| maxPendingCalls | 128 | 同时在途的 C 同步调用数 |
+| cachedBuffersPerSize | 4 | 每个尺寸档的空闲缓冲区缓存量，设 0 禁用缓存 |
+
+缓存按 64 字节至 64 KiB 的 2 次幂分档，按需分配。进程仍会使用堆分配。默认 256 个协程同时存在时，用户栈映射合计约 64 MiB，另需保护页、系统线程、邮箱及业务内存。嵌入式设备应根据实测栈深和并发调整配置。
+
+## 协程语义
+
+- `Actor::Start` 运行根协程。通过 `CoroutineContext::Spawn` 启动的子协程默认随父取消，也可显式选择 `DetachedFromParent`。不要让跨协程捕获的引用超过被引用对象的生存期。
+- `Await` 挂起当前协程，同一个 Actor 可以处理其他消息。消息按类型与关联编号广播给已经注册的匹配等待者，之后仍交给 `OnMessage`。没有历史消息回放。
+- `Any` 返回胜出的直接分支索引，不自动取消其他子协程。`All` 等全部完成再按输入顺序聚合结果，错误优先于取消。`AllSettled` 保留所有分支结果。等待树可以混合消息、子协程和单调时钟定时器。
+- `Cancel` 为协作请求，必要时等待子协程完成清理。被取消的协程可调用 `ThrowIfCancelled` 展开栈。子协程完成记录保留至父协程退出，以支持重复等待。长生命周期循环应避免无限创建子任务。
+- `std::any` 只出现在协程内部返回值和等待结果中。消息负载始终采用 C 结构体。
+
+## 检查与复现
+
+```sh
+cmake -S . -B build-asan -DAR_ASAN=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-asan -j4
+ctest --test-dir build-asan --output-on-failure --repeat until-fail:25
+
+CC=clang CXX=clang++ cmake -S . -B build-cov -DAR_COVERAGE=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-cov --target coverage -j4
+```
+
+CTest 给 ASan 测试启用返回后栈访问检测，Linux 同时启用泄漏检测。每个 Fiber 使用独立的 ASan fake stack，永久退出时销毁它。macOS 在栈顶额外保留 64 字节供系统回溯器读取。GCC 的 ASan 会提示对 `makecontext/swapcontext` 支持有限，运行时保留该警告。
+
+覆盖率依赖 Python 3、Clang 及匹配版本的 llvm-cov、llvm-profdata。统计包含 `src/` 和 `include/` 中映射到可执行代码的全部运行库文件，包含模板、C 接口和错误路径。行或分支覆盖低于 90% 会导致目标失败。详见 `build-cov/coverage/report.txt`、`summary.json` 和 `html/index.html`。使用 Lizard 复查圈复杂度可执行 `lizard -C 8 -w src include examples tests`。

@@ -1,0 +1,141 @@
+#include "internal.h"
+#include <algorithm>
+
+namespace actor_runtime::detail {
+thread_local Cell* currentCell = nullptr;
+thread_local bool workerThread = false;
+
+Cell::Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout)
+    : owner(owner), actor(std::move(actor)), idleTimeout(timeout) {}
+
+void Cell::Report(FiberId id, std::exception_ptr error) {
+    ++owner.engine.errors;
+    try {
+        actor->OnCoroutineError(id, error);
+    } catch (...) {
+        ++owner.engine.errors;
+    }
+}
+
+Worker::Worker(Engine& engine) : engine(engine) {}
+
+Task Worker::NextTask(Cell& cell, Time now, Time& wake) {
+    auto deadline = cell.NextDeadline();
+    if (deadline <= now)
+        return Task::Timer;
+    if (!cell.ready.empty() && (cell.mailbox.empty() || !cell.preferMessage)) {
+        cell.preferMessage = true;
+        return Task::Resume;
+    }
+    if (!cell.mailbox.empty()) {
+        cell.preferMessage = false;
+        message = std::move(cell.mailbox.front());
+        cell.mailbox.pop_front();
+        return Task::Message;
+    }
+    wake = std::min(wake, deadline);
+    return Task::None;
+}
+
+Task Worker::Inspect(Cell& cell, Time now, Time& wake) {
+    if (cell.stopping)
+        return Task::Stop;
+    if (cell.starting) {
+        cell.starting = false;
+        return Task::Start;
+    }
+    if (cell.idleTimeout.count() && cell.mailbox.empty() && cell.fibers.empty()) {
+        auto end = cell.lastMessage + cell.idleTimeout;
+        if (end <= now) {
+            cell.stopping = StopReason::IdleTimeout;
+            return Task::Stop;
+        }
+        wake = std::min(wake, end);
+    }
+    return NextTask(cell, now, wake);
+}
+
+bool Worker::Scan(Time now, Time& wake) {
+    for (auto it = actors.begin(); it != actors.end(); ++it) {
+        task = Inspect(**it, now, wake);
+        if (task == Task::None)
+            continue;
+        selected = *it;
+        if (task == Task::Stop)
+            actors.erase(it);
+        else
+            actors.splice(actors.end(), actors, it);
+        return true;
+    }
+    return false;
+}
+
+bool Worker::Select() {
+    std::unique_lock lock(engine.mutex);
+    for (;;) {
+        if (actors.empty() && engine.stopping)
+            return false;
+        auto wake = Time::max();
+        if (Scan(Clock::now(), wake))
+            return true;
+        if (wake == Time::max())
+            changed.wait(lock);
+        else
+            changed.wait_until(lock, wake);
+    }
+}
+
+void Worker::Close() {
+    auto& cell = *selected;
+    cell.closing = true;
+    cell.CancelAll();
+    try {
+        cell.actor->OnStop(*cell.stopping);
+    } catch (...) {
+        ++engine.errors;
+    }
+    std::lock_guard lock(engine.mutex);
+    engine.names.erase(cell.actor->Name());
+    engine.instances.erase(cell.actor->Id());
+}
+
+void Worker::Execute() {
+    switch (task) {
+    case Task::Start:
+        selected->actor->OnStart();
+        break;
+    case Task::Message:
+        selected->UpdateWaits(message);
+        selected->actor->OnMessage(std::move(message));
+        break;
+    case Task::Resume:
+        selected->ResumeOne();
+        break;
+    case Task::Timer:
+        selected->UpdateWaits(nullptr);
+        break;
+    case Task::Stop:
+        Close();
+        break;
+    case Task::None:
+        std::terminate();
+    }
+}
+
+void Worker::Run() {
+    workerThread = true;
+    while (Select()) {
+        currentCell = selected.get();
+        try {
+            Execute();
+        } catch (...) {
+            selected->Report(0, std::current_exception());
+            if (task == Task::Start)
+                engine.Configure(selected->actor->Self(), std::nullopt);
+        }
+        currentCell = nullptr;
+        selected.reset();
+    }
+    workerThread = false;
+}
+}

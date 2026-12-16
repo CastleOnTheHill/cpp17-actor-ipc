@@ -1,0 +1,213 @@
+#pragma once
+#include "actor_runtime/actor_system.h"
+#include "actor_runtime/coroutine_context.h"
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <list>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <ucontext.h>
+
+namespace actor_runtime::detail {
+using Clock = std::chrono::steady_clock;
+using Time = Clock::time_point;
+using Duration = std::chrono::milliseconds;
+using Config = ActorSystem::Config;
+struct Cell;
+struct Worker;
+extern thread_local Cell* currentCell;
+extern thread_local Fiber* currentFiber;
+extern thread_local bool workerThread;
+
+struct WaitNode {
+    explicit WaitNode(WaitSpec spec, const Fiber& owner);
+    void Update(const Fiber& owner, const MessagePtr& message, Time now);
+    bool Matches(const MessagePtr& message) const;
+    void Combine();
+    void Collect();
+    Time NextDeadline() const;
+    WaitSpec spec;
+    bool done = false;
+    WaitResult result;
+    std::vector<WaitNode> branches;
+};
+
+struct Context {
+    ucontext_t state{};
+    void* fakeStack = nullptr;
+    const void* bottom = nullptr;
+    size_t size = 0;
+};
+
+struct Stack {
+    explicit Stack(Engine& engine);
+    Engine& engine;
+    ~Stack();
+    Stack(const Stack&) = delete;
+    Stack& operator=(const Stack&) = delete;
+    void* mapping;
+    size_t mappingSize;
+    Context context;
+};
+
+struct Child {
+    ChildLifetime lifetime;
+    std::optional<WaitResult> completion;
+};
+
+struct Fiber {
+    Fiber(Cell& cell, FiberId id, Actor::CoroutineBody body, FiberId parent);
+    static void Enter();
+    void Execute();
+    void Suspend();
+    void Resume();
+    void Update(const MessagePtr& message, Time now);
+    void CancelChildren();
+    void Finish();
+    Cell& cell;
+    FiberId id;
+    Actor::CoroutineBody body;
+    FiberId parent;
+    Stack stack;
+    std::map<FiberId, Child> children;
+    std::unique_ptr<WaitNode> wait;
+    bool cancelled = false;
+    bool done = false;
+    WaitResult outcome;
+};
+
+bool HasSanitizer() noexcept;
+
+struct Cell {
+    Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout);
+    void UpdateWaits(const MessagePtr& message);
+    Time NextDeadline() const;
+    FiberId Launch(Actor::CoroutineBody body, FiberId parent = 0);
+    bool Cancel(FiberId id);
+    void ResumeOne();
+    void CancelAll();
+    void Report(FiberId id, std::exception_ptr error);
+    Worker& owner;
+    std::unique_ptr<Actor> actor;
+    Duration idleTimeout;
+    Time lastMessage = Clock::now();
+    bool starting = true;
+    bool closing = false;
+    std::optional<StopReason> stopping;
+    std::deque<MessagePtr> mailbox;
+    std::map<FiberId, std::unique_ptr<Fiber>> fibers;
+    std::deque<FiberId> ready;
+    bool preferMessage = false;
+};
+
+enum class Task { None, Start, Message, Resume, Timer, Stop };
+struct Worker {
+    explicit Worker(Engine& engine);
+    void Run();
+    bool Select();
+    bool Scan(Time now, Time& wake);
+    Task Inspect(Cell& cell, Time now, Time& wake);
+    Task NextTask(Cell& cell, Time now, Time& wake);
+    void Execute();
+    void Close();
+    Engine& engine;
+    std::thread thread;
+    std::condition_variable changed;
+    std::list<std::shared_ptr<Cell>> actors;
+    Context scheduler;
+    std::shared_ptr<Cell> selected;
+    MessagePtr message;
+    Task task = Task::None;
+};
+
+struct Destination {
+    ActorAddress address;
+    ActorId instance = 0;
+    uint64_t epoch = 0;
+};
+
+struct Packet {
+    TypeId type;
+    MessageId id;
+    MessageId correlation;
+    Route source;
+    const void* data;
+    size_t size;
+};
+
+struct Transport {
+    explicit Transport(Engine& engine);
+    ~Transport();
+    Transport(const Transport&) = delete;
+    Transport& operator=(const Transport&) = delete;
+    void Listen();
+    void Close();
+    void Send(const Destination& target, const Packet& packet);
+    void Receive(std::vector<uint8_t>& buffer);
+    Engine& engine;
+    int socketFd = -1;
+    int lockFd = -1;
+    std::string path;
+    std::string lockPath;
+    std::thread thread;
+    std::atomic<bool> closed{false};
+};
+
+struct Pending {
+    Time deadline;
+    std::condition_variable changed;
+    MessagePtr response;
+};
+
+struct PayloadPool {
+    using Buffer = std::vector<uint8_t>;
+    explicit PayloadPool(size_t count);
+    Buffer Copy(const void* data, size_t size);
+    void Release(Buffer buffer);
+    std::mutex mutex;
+    std::array<std::vector<Buffer>, 11> bins;
+};
+
+struct Engine {
+    explicit Engine(Config config);
+    void Start();
+    void Stop();
+    void RequireRunning() const;
+    ActorRef Register(std::unique_ptr<Actor> actor, ActorOptions options);
+    Cell* Lookup(ActorId id) const;
+    Cell& Resolve(const Destination& target);
+    bool Configure(ActorRef ref, std::optional<Duration> timeout);
+    MessageId Send(const Destination& target, TypeId type, const void* data, size_t size,
+                   MessageId correlation = 0, bool anonymous = false);
+    void RoutePacket(const Destination& target, const Packet& packet);
+    void Deliver(const Destination& target, const Packet& packet);
+    MessagePtr Call(const ActorAddress& target, TypeId type, const void* data, size_t size,
+                    Time deadline);
+    void ReplyToCaller(MessagePtr message);
+    void CheckPayloadSize(size_t size) const;
+    Config config;
+    uint64_t epoch;
+    std::mutex mutex;
+    bool stopping = false;
+    std::vector<std::unique_ptr<Worker>> workers;
+    size_t nextWorker = 0;
+    std::map<ActorId, Cell*> instances;
+    std::map<std::string, ActorId, std::less<>> names;
+    std::map<MessageId, Pending*> calls;
+    std::atomic<size_t> liveStacks{0};
+    std::atomic<size_t> liveFibers{0};
+    std::atomic<size_t> switches{0};
+    std::atomic<size_t> dropped{0};
+    std::atomic<size_t> errors{0};
+    Transport transport;
+    std::shared_ptr<PayloadPool> pool;
+};
+
+inline constexpr ActorId anonymousId = 1;
+std::shared_ptr<Engine> Acquire();
+bool ValidName(std::string_view name);
+ActorId SenderId();
+}
