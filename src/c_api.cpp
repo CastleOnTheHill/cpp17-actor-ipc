@@ -3,8 +3,8 @@
 
 namespace {
 using namespace actor_runtime;
-ActorAddress Target(ArAddress target, const void* data, size_t size) {
-    if (!target.actor || (!data && size))
+ActorAddress Target(ArAddress target, ArRequest request) {
+    if (!target.actor || (!request.data && request.size))
         throw RuntimeError(ArInvalidArgument);
     return {target.system ? target.system : "", target.actor};
 }
@@ -23,32 +23,30 @@ template <class Function> ArStatus Guard(Function function) noexcept {
 ArStatus ArSend(ArAddress target, uint32_t typeId, const void* data, size_t size,
                 uint64_t* messageId) {
     return Guard([&] {
-        auto address = Target(target, data, size);
-        auto id = detail::Acquire()->Send({address}, typeId, data, size, 0, true);
+        ArRequest request{typeId, data, size};
+        auto address = Target(target, request);
+        auto id = detail::Acquire()->Send({address}, request, noCorrelation, detail::anonymousId);
         if (messageId)
             *messageId = id;
         return ArOk;
     });
 }
 
-ArStatus ArCall(ArAddress target, uint32_t requestType, const void* request, size_t requestSize,
-                uint32_t* responseType, void* response, size_t* responseSize, uint32_t timeoutMs) {
+ArStatus ArCall(ArAddress target, ArRequest request, ArResponse* response, uint32_t timeoutMs) {
     if (detail::workerThread)
         return ArWouldDeadlock;
-    if (!responseSize || (!response && *responseSize))
+    if (!response || (!response->data && response->capacity))
         return ArInvalidArgument;
     auto deadline = detail::Clock::now() + detail::Duration(timeoutMs);
     return Guard([&] {
-        auto address = Target(target, request, requestSize);
-        auto result = detail::Acquire()->Call(address, requestType, request, requestSize, deadline);
-        if (responseType)
-            *responseType = result->Type();
-        auto capacity = *responseSize;
-        *responseSize = result->Size();
-        if (capacity < result->Size())
+        auto address = Target(target, request);
+        auto result = detail::Acquire()->Call(address, request, deadline);
+        response->typeId = result->Type();
+        response->size = result->Size();
+        if (response->capacity < response->size)
             return ArBufferTooSmall;
-        if (result->Size())
-            std::memcpy(response, result->Data(), result->Size());
+        if (response->size)
+            std::memcpy(response->data, result->Data(), response->size);
         return ArOk;
     });
 }

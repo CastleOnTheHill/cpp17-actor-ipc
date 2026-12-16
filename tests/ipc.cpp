@@ -14,8 +14,8 @@ static ActorSystem::Config IpcConfig(std::string name) {
     return config;
 }
 static ArStatus Call(ArAddress target, TypeId type) {
-    size_t size = 0;
-    return ArCall(target, type, nullptr, 0, nullptr, nullptr, &size, 2000);
+    ArResponse response{};
+    return ArCall(target, {type, nullptr, 0}, &response, 2000);
 }
 
 class Service final : public Actor {
@@ -103,8 +103,8 @@ static void LargeRequest(ArAddress target) {
     data.bytes[0] = 44;
     data.bytes[sizeof(data) - 1] = 97;
     Block reply{};
-    size_t size = sizeof(reply);
-    Check(ArCall(target, Large, &data, sizeof(data), nullptr, &reply, &size, 2000) == ArOk);
+    auto response = ArMakeResponse(&reply, sizeof(reply));
+    Check(ArCall(target, {Large, &data, sizeof(data)}, &response, 2000) == ArOk);
     Check(!std::memcmp(&data, &reply, sizeof(data)));
 }
 
@@ -113,9 +113,8 @@ static void Parallel(ArAddress target) {
     for (int i = 0; i < 6; ++i) {
         calls.push_back(std::async(std::launch::async, [target, i] {
             Sample input{i, static_cast<uint32_t>(25 - i * 4)}, output{};
-            size_t size = sizeof(output);
-            Check(ArCall(target, Echo, &input, sizeof(input), nullptr, &output, &size, 2000) ==
-                  ArOk);
+            auto response = ArMakeResponse(&output, sizeof(output));
+            Check(ArCall(target, {Echo, &input, sizeof(input)}, &response, 2000) == ArOk);
             Check(output.value == i + 1);
         }));
     }
@@ -170,8 +169,8 @@ static void InvalidFrames(const std::string& name) {
 static void Client(ArAddress target) {
     Check(VerifyC(target) == 0);
     Number value{};
-    size_t size = sizeof(value);
-    Check(ArCall(target, Report, nullptr, 0, nullptr, &value, &size, 2000) == ArOk);
+    auto response = ArMakeResponse(&value, sizeof(value));
+    Check(ArCall(target, {Report, nullptr, 0}, &response, 2000) == ArOk);
     Check(value.value == 1);
     Check(Call(target, Forward) == ArOk);
     LargeRequest(target);

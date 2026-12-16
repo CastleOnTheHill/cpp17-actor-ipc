@@ -48,6 +48,8 @@ public:
     RuntimeStats Stats() const;
     ActorRef RegisterActor(std::unique_ptr<Actor> actor, ActorOptions options = {});
     template <class T, class... Args> ActorRef Spawn(ActorOptions options, Args&&... args) {
+        static_assert(sizeof...(Args) <= 4,
+                      "Spawn accepts ActorOptions and up to four constructor arguments");
         return RegisterActor(std::make_unique<T>(std::forward<Args>(args)...), std::move(options));
     }
 

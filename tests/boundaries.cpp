@@ -53,9 +53,9 @@ static void ValidateC() {
     Check(ArSend(target, Empty, nullptr, 0, nullptr) == ArNotRunning);
     Check(ArSend({}, Empty, nullptr, 0, nullptr) == ArInvalidArgument);
     Check(ArSend(target, Empty, nullptr, 3, nullptr) == ArInvalidArgument);
-    Check(ArCall(target, Empty, nullptr, 0, nullptr, nullptr, nullptr, 1) == ArInvalidArgument);
-    size_t capacity = 1;
-    Check(ArCall(target, Empty, nullptr, 0, nullptr, nullptr, &capacity, 1) == ArInvalidArgument);
+    Check(ArCall(target, {}, nullptr, 1) == ArInvalidArgument);
+    auto invalid = ArMakeResponse(nullptr, 1);
+    Check(ArCall(target, {}, &invalid, 1) == ArInvalidArgument);
 }
 
 static void Names(ActorSystem& system, ActorRef ref) {
@@ -71,13 +71,15 @@ static void Names(ActorSystem& system, ActorRef ref) {
 }
 
 static void Replies(ActorSystem& system, ActorRef ref) {
-    size_t size = 0;
-    Check(ArCall(target, Echo, nullptr, 0, nullptr, nullptr, &size, 500) == ArBufferTooSmall);
-    Check(size == sizeof(Number));
-    size = 0;
-    Check(ArCall(target, BadSize, nullptr, 0, nullptr, nullptr, &size, 500) == ArOk);
-    Check(ArCall({nullptr, "bad"}, Empty, nullptr, 0, nullptr, nullptr, &size, 5) ==
-          ArActorNotFound);
+    uint8_t sentinel = 17;
+    auto reply = ArMakeResponse(&sentinel, sizeof(sentinel));
+    Check(ArCall(target, {Echo, nullptr, 0}, &reply, 500) == ArBufferTooSmall);
+    Check(reply.size == sizeof(Number) && reply.typeId == Response);
+    Check(reply.capacity == sizeof(sentinel) && sentinel == 17);
+    Check(ArCall(target, {BadSize, nullptr, 0}, &reply, 500) == ArOk);
+    Check(reply.size == 0 && reply.typeId == Empty);
+    Check(ArCall(target, {Echo, nullptr, 1}, &reply, 5) == ArInvalidArgument);
+    Check(ArCall({nullptr, "bad"}, {Empty, nullptr, 0}, &reply, 5) == ArActorNotFound);
     Check(!system.Stats().callbackErrors);
     ref.Send(Empty);
     ref.Send(Large);
@@ -88,9 +90,9 @@ static void Replies(ActorSystem& system, ActorRef ref) {
 }
 
 static MessagePtr Late(ActorSystem& system, std::future<MessagePtr> saved) {
-    size_t size = 0;
+    ArResponse reply{};
     Number input{318};
-    Check(ArCall(target, Report, &input, sizeof(input), nullptr, nullptr, &size, 10) == ArTimeout);
+    Check(ArCall(target, {Report, &input, sizeof(input)}, &reply, 10) == ArTimeout);
     input.value = 0;
     Check(saved.wait_for(1s) == std::future_status::ready);
     auto message = saved.get();
@@ -103,12 +105,12 @@ static MessagePtr Late(ActorSystem& system, std::future<MessagePtr> saved) {
 
 static void Interrupt(ActorSystem& system) {
     auto waiting = std::async(std::launch::async, [] {
-        size_t size = 0;
-        return ArCall(target, Ignore, nullptr, 0, nullptr, nullptr, &size, 3000);
+        ArResponse reply{};
+        return ArCall(target, {Ignore, nullptr, 0}, &reply, 3000);
     });
     Until([&] { return system.Stats().pendingCalls == 1; });
-    size_t size = 0;
-    Check(ArCall(target, Empty, nullptr, 0, nullptr, nullptr, &size, 10) == ArLimitReached);
+    ArResponse reply{};
+    Check(ArCall(target, {Empty, nullptr, 0}, &reply, 10) == ArLimitReached);
     ActorSystem::Stop();
     Check(waiting.get() == ArSystemStopping);
 }

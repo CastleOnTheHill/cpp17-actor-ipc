@@ -40,7 +40,7 @@ private:
         Throws<std::logic_error>([] { ActorSystem::Stop(); });
         Throws<std::logic_error>([] { ActorSystem::Start(); });
         Throws<std::invalid_argument>([&] { Start({}); });
-        Check(ArCall({}, 1, nullptr, 0, nullptr, nullptr, nullptr, 1) == ArWouldDeadlock);
+        Check(ArCall({}, {}, nullptr, 1) == ArWouldDeadlock);
     }
     void Hold() {
         Start([this](CoroutineContext& context) -> std::any {

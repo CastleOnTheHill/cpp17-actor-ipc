@@ -48,12 +48,12 @@ int main() {
     system.SetIdleTimeout(sensor, 30s);
 
     Reading request{42}, result{};
-    size_t size = sizeof(result);
-    uint32_t type = 0;
-    auto status = ArCall({"device", "sensor"}, 10, &request, sizeof(request),
-                         &type, &result, &size, 1000);
+    ArRequest query{10, &request, sizeof(request)};
+    auto reply = ArMakeResponse(&result, sizeof(result));
+    auto status = ArCall({"device", "sensor"}, query, &reply, 1000);
     ActorSystem::Stop();
-    return status == ArOk && type == 11 && size == sizeof(result) && result.value == 42 ? 0 : 1;
+    return status == ArOk && reply.typeId == 11 && reply.size == sizeof(result)
+           && result.value == 42 ? 0 : 1;
 }
 ```
 
@@ -77,11 +77,20 @@ C++ 消息发送失败会抛出 `RuntimeError`，可用 `Status()` 获取与 C �
 
 ## C 接口
 
+**迁移提示**　原来有 8 个参数的 `ArCall` 现改为 `ArCall(target, request, &response, timeoutMs)`。请按新头文件修改调用点，并重新编译和链接所有调用模块。旧版目标文件与新接口的 ABI 不兼容。`ArSend` 的签名和进程间消息格式保持不变。
+
+```c
+ArRequest request = {Echo, &input, sizeof(input)};
+ArResponse response = ArMakeResponse(&output, sizeof(output));
+ArStatus status = ArCall(address, request, &response, 2000);
+```
+
 每个系统留出编号 1 作为统一匿名发送端，以原始请求编号区分各线程的在途调用。该端点由运行时直接分发回复，无需单独线程、用户 Actor 注册或协程栈。
 
 - `ArSend` 异步发送。消息编号输出可传 NULL。成功表示已入本地队列或交给本机 IPC，远端接收及业务处理没有确认。
 - `ArCall` 只阻塞外部调用线程。超时时间单位为毫秒，0 表示不等待。工作线程调用返回 `ArWouldDeadlock`。系统停止时等待者收到 `ArSystemStopping`。超时后仍可能发生远端业务操作，迟到回复会丢弃。
-- 请求指针仅在长度为 0 时可以传 NULL。响应长度指针必填，调用前写入容量，成功或缓冲区不足时返回实际所需长度。容量不足返回 `ArBufferTooSmall`，没有部分拷贝。再次调用会发出新请求。
+- `ArRequest` 的 `typeId`、`data`、`size` 指定请求。仅当长度为 0 时允许数据指针为 NULL。请求和响应描述符仅在调用端使用，不进入 IPC 帧。
+- `ArResponse*` 必填。通过 `ArMakeResponse(data, capacity)` 指定输出缓冲区。空响应可使用 `ArMakeResponse(NULL, 0)`。返回 `ArOk` 或 `ArBufferTooSmall` 时读取 `typeId` 和 `size`。容量不足会返回所需字节数，保留原容量和缓冲区内容。再次调用会发出新请求。
 - 未知远端系统在发送阶段可报错。远端目标不存在、队列已满、协议不匹配等接收侧错误会计入对方的丢弃统计，同步调用方可能超时。业务需要自行决定重试和去重。
 
 ## 消息格式和资源
@@ -124,4 +133,10 @@ cmake --build build-cov --target coverage -j4
 
 CTest 给 ASan 测试启用返回后栈访问检测，Linux 同时启用泄漏检测。每个 Fiber 使用独立的 ASan fake stack，永久退出时销毁它。macOS 在栈顶额外保留 64 字节供系统回溯器读取。GCC 的 ASan 会提示对 `makecontext/swapcontext` 支持有限，运行时保留该警告。
 
-覆盖率依赖 Python 3、Clang 及匹配版本的 llvm-cov、llvm-profdata。统计包含 `src/` 和 `include/` 中映射到可执行代码的全部运行库文件，包含模板、C 接口和错误路径。行或分支覆盖低于 90% 会导致目标失败。详见 `build-cov/coverage/report.txt`、`summary.json` 和 `html/index.html`。使用 Lizard 复查圈复杂度可执行 `lizard -C 8 -w src include examples tests`。
+覆盖率依赖 Python 3、Clang 及匹配版本的 llvm-cov、llvm-profdata。统计包含 `src/` 和 `include/` 中映射到可执行代码的全部运行库文件，包含模板、C 接口和错误路径。行或分支覆盖低于 90% 会导致目标失败。详见 `build-cov/coverage/report.txt`、`summary.json` 和 `html/index.html`。
+
+### 函数规模检查
+
+每个函数最多 5 个显式参数，圈复杂度最大 8。`Spawn<T>` 将 `ActorOptions` 计为第 1 个参数，最多再转发 4 个构造参数。更多配置可放入业务配置结构体。
+
+安装 Lizard 后重新配置 CMake，CTest 将自动加入 `function_limits`。可单独执行 `cmake --build build --target check_style` 或 `lizard -a 5 -C 8 -w src include examples tests`。运行库的构建和运行不依赖 Lizard。

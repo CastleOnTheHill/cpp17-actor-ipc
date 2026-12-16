@@ -30,6 +30,20 @@ if(APPLE)
     target_compile_options(actor_runtime PRIVATE -Wno-deprecated-declarations)
 endif()
 enable_testing()
+find_program(LIZARD_EXECUTABLE NAMES lizard)
+set(styleFlags -a 5 -C 8 -w src include examples tests)
+if(LIZARD_EXECUTABLE)
+    add_test(NAME function_limits
+        COMMAND ${LIZARD_EXECUTABLE} ${styleFlags})
+    set_tests_properties(function_limits PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+else()
+    set(LIZARD_EXECUTABLE lizard)
+endif()
+add_custom_target(check_style
+    COMMAND ${LIZARD_EXECUTABLE} ${styleFlags}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    VERBATIM)
+
 function(AddSuite name)
     add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE actor_runtime)

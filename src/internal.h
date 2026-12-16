@@ -180,12 +180,11 @@ struct Engine {
     Cell* Lookup(ActorId id) const;
     Cell& Resolve(const Destination& target);
     bool Configure(ActorRef ref, std::optional<Duration> timeout);
-    MessageId Send(const Destination& target, TypeId type, const void* data, size_t size,
-                   MessageId correlation = 0, bool anonymous = false);
+    MessageId Send(const Destination& target, ArRequest request, MessageId correlation,
+                   ActorId sender);
     void RoutePacket(const Destination& target, const Packet& packet);
     void Deliver(const Destination& target, const Packet& packet);
-    MessagePtr Call(const ActorAddress& target, TypeId type, const void* data, size_t size,
-                    Time deadline);
+    MessagePtr Call(const ActorAddress& target, ArRequest request, Time deadline);
     void ReplyToCaller(MessagePtr message);
     void CheckPayloadSize(size_t size) const;
     Config config;
@@ -209,5 +208,4 @@ struct Engine {
 inline constexpr ActorId anonymousId = 1;
 std::shared_ptr<Engine> Acquire();
 bool ValidName(std::string_view name);
-ActorId SenderId();
 }

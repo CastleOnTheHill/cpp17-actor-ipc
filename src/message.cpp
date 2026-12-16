@@ -3,7 +3,7 @@
 namespace actor_runtime::detail {
 static std::atomic<MessageId> nextMessage{1};
 
-ActorId SenderId() {
+static ActorId SenderId() {
     return currentCell ? currentCell->actor->Id() : 0;
 }
 
@@ -26,11 +26,10 @@ void Engine::CheckPayloadSize(size_t size) const {
         throw RuntimeError(ArTooLarge);
 }
 
-MessageId Engine::Send(const Destination& target, TypeId type, const void* data, size_t size,
-                       MessageId correlation, bool anonymous) {
-    Packet packet{type,        nextMessage++,
-                  correlation, {config.name, epoch, anonymous ? anonymousId : SenderId()},
-                  data,        size};
+MessageId Engine::Send(const Destination& target, ArRequest request, MessageId correlation,
+                       ActorId sender) {
+    Packet packet{request.typeId, nextMessage++, correlation, {config.name, epoch, sender},
+                  request.data,   request.size};
     RoutePacket(target, packet);
     return packet.id;
 }
@@ -87,11 +86,11 @@ void Engine::ReplyToCaller(MessagePtr message) {
     it->second->changed.notify_one();
 }
 
-MessagePtr Engine::Call(const ActorAddress& target, TypeId type, const void* data, size_t size,
-                        Time deadline) {
+MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time deadline) {
     Pending pending;
     pending.deadline = deadline;
-    Packet packet{type, nextMessage++, 0, {config.name, epoch, anonymousId}, data, size};
+    Packet packet{request.typeId, nextMessage++, 0, {config.name, epoch, anonymousId},
+                  request.data,   request.size};
     {
         std::lock_guard lock(mutex);
         RequireRunning();
@@ -130,7 +129,7 @@ MessageId ActorSystem::Send(const ActorAddress& target, TypeId typeId) const {
 }
 MessageId ActorSystem::SendBytes(const ActorAddress& target, TypeId typeId, const void* data,
                                  size_t size, MessageId correlation) const {
-    return Acquire()->Send({target}, typeId, data, size, correlation);
+    return Acquire()->Send({target}, {typeId, data, size}, correlation, SenderId());
 }
 MessageId ActorRef::Send(TypeId typeId) const {
     return SendBytes(typeId, nullptr, 0, 0);
@@ -139,7 +138,7 @@ MessageId ActorRef::SendBytes(TypeId typeId, const void* data, size_t size,
                               MessageId correlation) const {
     if (!id || id == anonymousId)
         throw RuntimeError(ArInvalidArgument);
-    return Acquire()->Send({{}, id}, typeId, data, size, correlation);
+    return Acquire()->Send({{}, id}, {typeId, data, size}, correlation, SenderId());
 }
 
 Message::~Message() {
@@ -182,6 +181,7 @@ MessageId Message::ReplyBytes(TypeId typeId, const void* data, size_t size) cons
         throw RuntimeError(ArInvalidArgument);
     if (localEpoch != engine->epoch)
         throw RuntimeError(ArActorStopped);
-    return engine->Send({{source.system, {}}, source.actor, source.epoch}, typeId, data, size, id);
+    return engine->Send({{source.system, {}}, source.actor, source.epoch}, {typeId, data, size}, id,
+                        detail::SenderId());
 }
 }
