@@ -2,6 +2,10 @@
 
 单机多进程 Actor 运行时。运行库只依赖 C++17、POSIX 线程、Unix 域数据报和有栈协程 `ucontext`。目标平台为 Linux/glibc，同时支持 macOS arm64 开发。旧工程可以单独保留。
 
+## 架构与源码导读
+
+[4+1 架构视图](docs/README.md) 从一条消息的生命周期讲起，串联对象所有权、源码模块、线程调度和设备部署。可以先跟着[订单与跨进程场景](docs/05-scenarios.md)读现有测试，或用[单 worker 实验](docs/06-lab.md)亲手验证协程等待和超时。
+
 ## 快速验证
 
 在本目录使用 CMake 3.16 及以上版本，安装支持 C++17 的 GCC 或 Clang。
