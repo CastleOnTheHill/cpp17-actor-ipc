@@ -79,6 +79,22 @@ int main() {
 
 C++ 消息发送失败会抛出 `RuntimeError`，可用 `Status()` 获取与 C 接口一致的错误码。程序错误还可能产生标准异常。回调和协程应当及时返回或让出执行权。永久阻塞会拖住该 worker 和停止过程。
 
+## DFX 日志
+
+包含 [log.h](include/actor_runtime/log.h) 后可设置日志级别和输出回调。级别从低到高为 `Debug`、`Info`、`Warn`、`Error`、`Fatal`，默认阈值 `Warn`。默认输出使用 `std::cout`，格式为 `[LEVEL] message`；通过 `Log::SetHandler` 注册非空回调后所有日志改由回调接收，不再写入 `std::cout`，传入空回调可恢复默认输出。所有运行库日志都经 `Log::Write` 统一输出，回调异常不会影响运行库。
+
+```cpp
+#include "actor_runtime/log.h"
+
+actor_runtime::Log::SetLevel(actor_runtime::LogLevel::Info);
+actor_runtime::Log::SetHandler([](actor_runtime::LogLevel level, std::string_view message) {
+    // 接入已有日志系统；回调可能在任意线程执行。
+    MyLogger.Write(actor_runtime::Log::LevelName(level), message);
+});
+```
+
+日志点、级别设计和排障方法见 [DFX 日志](docs/07-dfx.md)。
+
 ## C 接口
 
 **迁移提示**　原来有 8 个参数的 `ArCall` 现改为 `ArCall(target, request, &response, timeoutMs)`。请按新头文件修改调用点，并重新编译和链接所有调用模块。旧版目标文件与新接口的 ABI 不兼容。`ArSend` 的签名和进程间消息格式保持不变。

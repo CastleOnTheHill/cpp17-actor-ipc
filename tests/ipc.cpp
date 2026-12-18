@@ -167,7 +167,7 @@ static void InvalidFrames(const std::string& name) {
     header.target[0] = 'y';
     Check(::sendto(fd, &header, sizeof(header), 0, reinterpret_cast<sockaddr*>(&address),
                    sizeof(address)) == sizeof(header));
-    ::close(fd);
+    Check(::close(fd) == 0);
     Until([] { return ActorSystem::Instance().Stats().droppedMessages >= 3; });
 }
 

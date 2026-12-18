@@ -21,6 +21,8 @@
 
 [Parent](../tests/ipc.cpp) 先启动系统 A，注册 `echo`。此时向尚未启动的 B 发送消息会得到 `ArSystemNotFound`。随后 `posix_spawn` 启动同一程序的子进程，子进程先验证 A 的系统名已被占用，再以 B 的名字注册自己的 `echo`。父进程用 `Empty` 请求检查就绪，先测远程地址，再测本地地址。
 
+默认 `Warn` 级别下，这次运行会在 stdout 看到几条预期告警：子进程启动前的 `ipc target unreachable` 探测、子进程验证名称占用时的 `ipc lock busy` 和 `system start failed`，以及 `InvalidFrames` 发送异常帧产生的 `ipc datagram too short`、`ipc frame invalid` 和 `ipc source path mismatch`。退出码仍为 0；完整日志点见 [DFX 日志](07-dfx.md)。
+
 ### 第一次往返
 
 ```mermaid

@@ -22,7 +22,7 @@ endif()
 add_compile_options(-Wall -Wextra -Wpedantic)
 add_library(actor_runtime STATIC
     src/pool.cpp src/system.cpp src/worker.cpp src/fiber.cpp src/wait.cpp
-    src/message.cpp src/c_api.cpp src/transport.cpp)
+    src/message.cpp src/c_api.cpp src/transport.cpp src/log.cpp)
 target_include_directories(actor_runtime PUBLIC include)
 target_link_libraries(actor_runtime PUBLIC Threads::Threads)
 if(APPLE)
@@ -65,13 +65,14 @@ AddSuite(wait_semantics tests/wait.cpp)
 AddSuite(boundaries tests/boundaries.cpp)
 AddSuite(asan_lifetime tests/asan_lifetime.cpp)
 AddSuite(adversarial tests/adversarial.cpp)
+AddSuite(logging tests/logging.cpp)
 if(AR_COVERAGE)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_custom_target(coverage
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/coverage.py
             ${CMAKE_CURRENT_BINARY_DIR} $<TARGET_FILE:asan_fiber> $<TARGET_FILE:order_fulfillment>
             $<TARGET_FILE:ipc> $<TARGET_FILE:lifecycle> $<TARGET_FILE:wait_semantics> $<TARGET_FILE:boundaries> $<TARGET_FILE:asan_lifetime>
-            $<TARGET_FILE:adversarial>
-        DEPENDS asan_fiber order_fulfillment ipc lifecycle wait_semantics boundaries asan_lifetime adversarial
+            $<TARGET_FILE:adversarial> $<TARGET_FILE:logging>
+        DEPENDS asan_fiber order_fulfillment ipc lifecycle wait_semantics boundaries asan_lifetime adversarial logging
         USES_TERMINAL VERBATIM)
 endif()

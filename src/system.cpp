@@ -32,13 +32,16 @@ static bool InvalidSystemName(const Config& config) {
 }
 static void Validate(const Config& config) {
     if (InvalidSystemName(config)) {
+        LogLine(LogLevel::Debug) << "invalid system name name=" << config.name;
         throw RuntimeError(ArInvalidArgument);
     }
     if (!config.workerCount || config.fiberStackSize < 65536 ||
         config.fiberStackSize > (1U << 30)) {
+        LogLine(LogLevel::Debug) << "invalid worker or fiber stack configuration";
         throw RuntimeError(ArInvalidArgument);
     }
     if (!config.maxMessageSize || config.maxMessageSize > 65536) {
+        LogLine(LogLevel::Debug) << "invalid maxMessageSize size=" << config.maxMessageSize;
         throw RuntimeError(ArInvalidArgument);
     }
 }
@@ -102,6 +105,7 @@ void Engine::RequireRunning() const {
 
 static void CheckTimeout(Duration timeout) {
     if (timeout.count() < 0 || timeout > std::chrono::hours(24 * 365 * 100)) {
+        LogLine(LogLevel::Debug) << "invalid timeoutMs=" << timeout.count();
         throw RuntimeError(ArInvalidArgument);
     }
 }
@@ -116,9 +120,11 @@ ActorRef Engine::AssignIdentity(Actor& actor, std::string name) {
         }
     }
     if (!ValidName(name)) {
+        LogLine(LogLevel::Debug) << "invalid actor name name=" << name;
         throw RuntimeError(ArInvalidArgument);
     }
     if (names.count(name)) {
+        LogLine(LogLevel::Warn) << "actor name in use name=" << name;
         throw RuntimeError(ArNameInUse);
     }
     actor.self = ref;
@@ -128,6 +134,7 @@ ActorRef Engine::AssignIdentity(Actor& actor, std::string name) {
 
 ActorRef Engine::Register(std::unique_ptr<Actor> actor, ActorOptions options) {
     if (!actor || actor->generation != epoch) {
+        LogLine(LogLevel::Debug) << "invalid actor instance";
         throw RuntimeError(ArInvalidArgument);
     }
     CheckTimeout(options.idleTimeout);
@@ -137,6 +144,7 @@ ActorRef Engine::Register(std::unique_ptr<Actor> actor, ActorOptions options) {
     auto ref = AssignIdentity(*actor, std::move(options.name));
     const auto& name = actor->Name();
     if (instances.size() >= config.maxActors) {
+        LogLine(LogLevel::Warn) << "actor limit reached limit=" << config.maxActors;
         throw RuntimeError(ArLimitReached);
     }
     auto& worker = *workers[nextWorker++ % workers.size()];
@@ -151,6 +159,7 @@ ActorRef Engine::Register(std::unique_ptr<Actor> actor, ActorOptions options) {
         throw;
     }
     worker.changed.notify_one();
+    LogLine(LogLevel::Info) << "actor registered name=" << name << " id=" << ref.Id();
     return ref;
 }
 
@@ -172,8 +181,12 @@ bool Engine::Configure(ActorRef ref, std::optional<Duration> timeout) {
         CheckTimeout(*timeout);
         cell->idleTimeout = *timeout;
         cell->lastMessage = Clock::now();
+        LogLine(LogLevel::Debug) << "actor idle timeout updated name=" << cell->actor->Name()
+                                 << " timeoutMs=" << timeout->count();
     } else {
         cell->stopping = StopReason::Explicit;
+        LogLine(LogLevel::Debug) << "actor stop requested name=" << cell->actor->Name()
+                                 << " id=" << ref.Id();
     }
     cell->owner.changed.notify_one();
     return true;
@@ -182,6 +195,16 @@ bool Engine::Configure(ActorRef ref, std::optional<Duration> timeout) {
 
 namespace actor_runtime {
 using namespace detail;
+
+static void EnsureExitCleanup() {
+    [[maybe_unused]] static const bool registered = [] {
+        if (std::atexit(&ActorSystem::Stop) != 0) {
+            LogLine(LogLevel::Warn) << "atexit cleanup registration failed";
+            return false;
+        }
+        return true;
+    }();
+}
 
 ActorSystem& ActorSystem::Shell() {
     static ActorSystem system;
@@ -199,10 +222,18 @@ ActorSystem& ActorSystem::Start(Config config) {
         throw std::logic_error("Already running");
     }
     auto& system = Shell();
-    static const auto cleanup = std::atexit(&ActorSystem::Stop);
-    (void)cleanup;
+    EnsureExitCleanup();
     auto engine = std::make_shared<Engine>(std::move(config));
-    engine->Start();
+    try {
+        engine->Start();
+    } catch (const std::exception& error) {
+        LogSafe(LogLevel::Error,
+                [&](std::ostream& out) { out << "system start failed: " << error.what(); });
+        throw;
+    }
+    LogLine(LogLevel::Info) << "system started name=" << engine->config.name
+                            << " workers=" << engine->config.workerCount
+                            << " ipc=" << (engine->config.enableIpc ? 1 : 0);
     std::atomic_store(&running, std::move(engine));
     return system;
 }
@@ -216,7 +247,9 @@ void ActorSystem::Stop() {
     if (!engine) {
         return;
     }
+    LogLine(LogLevel::Info) << "system stopping name=" << engine->config.name;
     engine->Stop();
+    LogLine(LogLevel::Info) << "system stopped name=" << engine->config.name;
     std::atomic_store(&running, std::shared_ptr<Engine>{});
 }
 

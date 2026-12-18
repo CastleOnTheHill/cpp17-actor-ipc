@@ -14,8 +14,14 @@ template <class Function> ArStatus Guard(Function function) noexcept {
     try {
         return function();
     } catch (const RuntimeError& error) {
+        detail::LogSafe(LogLevel::Debug, [&](std::ostream& out) {
+            out << "C API error status=" << static_cast<int>(error.Status())
+                << " message=" << error.what();
+        });
         return error.Status();
     } catch (...) {
+        detail::LogSafe(LogLevel::Error,
+                        [](std::ostream& out) { out << "C API unexpected error"; });
         return ArInternalError;
     }
 }
@@ -36,9 +42,11 @@ ArStatus ArSend(ArAddress target, uint32_t typeId, const void* data, size_t size
 
 ArStatus ArCall(ArAddress target, ArRequest request, ArResponse* response, uint32_t timeoutMs) {
     if (detail::workerThread) {
+        detail::LogLine(LogLevel::Debug) << "ArCall rejected: called from worker thread";
         return ArWouldDeadlock;
     }
     if (!response || (!response->data && response->capacity)) {
+        detail::LogLine(LogLevel::Debug) << "ArCall rejected: invalid response buffer";
         return ArInvalidArgument;
     }
     auto deadline = detail::Clock::now() + detail::Duration(timeoutMs);

@@ -9,13 +9,10 @@ struct BigPayload {
     uint8_t bytes[4096];
 };
 
-static void InspectBuffer(uint8_t* buffer, size_t length) {
+static void InspectBuffer([[maybe_unused]] uint8_t* buffer, [[maybe_unused]] size_t length) {
 #ifdef AR_ASAN
     Check(!__asan_region_is_poisoned(buffer, length));
     Check(__asan_address_is_poisoned(buffer + length));
-#else
-    (void)buffer;
-    (void)length;
 #endif
 }
 

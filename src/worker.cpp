@@ -5,15 +5,46 @@ namespace actor_runtime::detail {
 thread_local Cell* currentCell = nullptr;
 thread_local bool workerThread = false;
 
+static std::string ErrorText(std::exception_ptr error) {
+    try {
+        std::rethrow_exception(error);
+    } catch (const std::exception& caught) {
+        return caught.what();
+    } catch (...) {
+        return "unknown exception";
+    }
+}
+
+static const char* StopReasonName(StopReason reason) {
+    switch (reason) {
+    case StopReason::Explicit:
+        return "explicit";
+    case StopReason::IdleTimeout:
+        return "idle";
+    case StopReason::SystemShutdown:
+        return "shutdown";
+    }
+    return "unknown";
+}
+
 Cell::Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout)
     : owner(owner), actor(std::move(actor)), idleTimeout(timeout) {}
 
 void Cell::Report(FiberId id, std::exception_ptr error) {
     ++owner.engine.errors;
+    LogSafe(LogLevel::Error, [&](std::ostream& out) {
+        out << "actor callback error name=" << actor->Name() << " fiber=" << id
+            << " error=" << ErrorText(error);
+    });
     try {
         actor->OnCoroutineError(id, error);
     } catch (...) {
         ++owner.engine.errors;
+        auto failure = std::current_exception();
+        LogSafe(LogLevel::Error, [&](std::ostream& out) {
+            out << "OnCoroutineError failed name=" << actor->Name() << " fiber=" << id
+                << " error=" << ErrorText(failure);
+        });
     }
 }
 
@@ -95,11 +126,18 @@ bool Worker::Select() {
 void Worker::Close() {
     auto& cell = *selected;
     cell.closing = true;
+    LogLine(LogLevel::Info) << "actor stopping name=" << cell.actor->Name()
+                            << " id=" << cell.actor->Id()
+                            << " reason=" << StopReasonName(*cell.stopping);
     cell.CancelAll();
     try {
         cell.actor->OnStop(*cell.stopping);
     } catch (...) {
         ++engine.errors;
+        auto failure = std::current_exception();
+        LogSafe(LogLevel::Error, [&](std::ostream& out) {
+            out << "OnStop failed name=" << cell.actor->Name() << " error=" << ErrorText(failure);
+        });
     }
     std::lock_guard lock(engine.mutex);
     engine.FailCalls(cell.actor->Id());
@@ -111,6 +149,8 @@ void Worker::Execute() {
     switch (task) {
     case Task::Start:
         selected->actor->OnStart();
+        LogLine(LogLevel::Info) << "actor started name=" << selected->actor->Name()
+                                << " id=" << selected->actor->Id();
         break;
     case Task::Message:
         selected->UpdateWaits(message);
@@ -126,12 +166,14 @@ void Worker::Execute() {
         Close();
         break;
     case Task::None:
+        LogLine(LogLevel::Fatal) << "worker selected no task; terminating";
         std::terminate();
     }
 }
 
 void Worker::Run() {
     workerThread = true;
+    LogLine(LogLevel::Debug) << "worker started thread=" << std::this_thread::get_id();
     while (Select()) {
         currentCell = selected.get();
         try {
@@ -145,6 +187,7 @@ void Worker::Run() {
         currentCell = nullptr;
         selected.reset();
     }
+    LogLine(LogLevel::Debug) << "worker stopped thread=" << std::this_thread::get_id();
     workerThread = false;
 }
 }

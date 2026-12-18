@@ -1,6 +1,7 @@
 #pragma once
 #include "actor_runtime/actor_system.h"
 #include "actor_runtime/coroutine_context.h"
+#include "log.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>

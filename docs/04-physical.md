@@ -133,4 +133,6 @@ flowchart TB
 
 异步发送成功表示本地已入队或内核已接收数据报。远程接收端找不到 Actor、邮箱已满、帧不合法时，可能仅在接收侧统计丢弃。运行库没有持久化、交付重试和业务去重。对下单、扣款等有副作用的请求，先约定幂等键和结果查询，再设计超时重试。
 
+排查上述现象时可以引入 [log.h](../include/actor_runtime/log.h)：默认 `Warn` 级别会输出目标系统不可达、锁冲突、邮箱满、消息过大、回复丢弃和非法帧等告警；`Log::SetLevel(LogLevel::Debug)` 可打印 `send`、`deliver`、`reply` 与调用结果，`Log::SetHandler` 可把日志转发给已有日志系统并替代默认 `std::cout`。完整的日志点与级别对照见 [DFX 日志](07-dfx.md)。
+
 [← 进程视图](03-process.md) · [返回总览](README.md) · [下一篇　场景视图 →](05-scenarios.md)

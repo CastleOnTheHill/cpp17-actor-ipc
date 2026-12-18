@@ -128,7 +128,7 @@ static void CreateFile(const std::string& path, std::string_view contents) {
     int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
     Check(fd >= 0);
     auto count = ::write(fd, contents.data(), contents.size());
-    ::close(fd);
+    Check(::close(fd) == 0);
     Check(count == static_cast<ssize_t>(contents.size()));
 }
 
@@ -157,7 +157,7 @@ static void StaleSocket(const ActorSystem::Config& config, const std::string& pa
     Check(::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
     Expect(ArNameInUse, [&] { ActorSystem::Start(config); });
     Check(::access(path.c_str(), F_OK) == 0);
-    ::close(fd);
+    Check(::close(fd) == 0);
     ActorSystem::Start(config);
     ActorSystem::Stop();
     Check(::access(path.c_str(), F_OK) != 0);
