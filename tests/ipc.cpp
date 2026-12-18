@@ -118,8 +118,9 @@ static void Parallel(ArAddress target) {
             Check(output.value == i + 1);
         }));
     }
-    for (auto& call : calls)
+    for (auto& call : calls) {
         call.get();
+    }
 }
 
 static void ValidateHeader() {
@@ -208,9 +209,10 @@ static void Parent(char* path) {
 
 int main(int argc, char** argv) {
     return Run([&] {
-        if (argc == 3)
+        if (argc == 3) {
             Child(argv[1], argv[2]);
-        else
+        } else {
             Parent(argv[0]);
+        }
     });
 }

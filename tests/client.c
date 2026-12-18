@@ -7,11 +7,14 @@ int VerifyC(ArAddress address) {
     uint64_t id = 0;
     ArRequest request = {Echo, &input, sizeof(input)};
     ArResponse response = ArMakeResponse(&output, sizeof(output));
-    if (ArSend(address, Ignore, &input, sizeof(input), &id) != ArOk || !id)
+    if (ArSend(address, Ignore, &input, sizeof(input), &id) != ArOk || !id) {
         return 1;
-    if (ArCall(address, request, &response, 2000) != ArOk)
+    }
+    if (ArCall(address, request, &response, 2000) != ArOk) {
         return 2;
-    if (response.size != sizeof(output) || response.typeId != Response || output.value != 43)
+    }
+    if (response.size != sizeof(output) || response.typeId != Response || output.value != 43) {
         return 3;
+    }
     return strcmp(ArStrError(ArOk), "OK");
 }

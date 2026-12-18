@@ -58,8 +58,9 @@ public:
 
     template <class T> bool Read(T& output) const noexcept {
         detail::CheckPayload<T>();
-        if (Size() != sizeof(T))
+        if (Size() != sizeof(T)) {
             return false;
+        }
         std::memcpy(std::addressof(output), Data(), sizeof(T));
         return true;
     }

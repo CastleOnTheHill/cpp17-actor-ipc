@@ -7,8 +7,9 @@ public:
 
 private:
     void OnMessage(MessagePtr message) override {
-        if (message->Type() != 1)
+        if (message->Type() != 1) {
             return;
+        }
         Start([this](CoroutineContext& context) -> std::any {
             body(context);
             done->set_value();

@@ -144,6 +144,6 @@ cmake --build build-docs-cov --target coverage -j4
 
 覆盖率构建需要 Python 3、Clang 和匹配的 LLVM 工具。[coverage.py](../tools/coverage.py) 合并各测试进程的执行记录，检查运行库中有可执行映射的头文件和实现。行覆盖率、分支覆盖率任何一项低于 90% 都会失败。可从 `build-docs-cov/coverage/html/index.html` 定位遗漏的分支。
 
-维护项目时，函数和类型使用大驼峰，变量用小驼峰。函数显式参数最多 5 个，圈复杂度最多 8，C/C++ 源码注释密度低于每千行 1 条。安装 Lizard 后可运行 `cmake --build build-docs --target check_style` 检查参数和复杂度。命名、注释以及资源所有权仍需人工审查。`Spawn<T>` 的 `ActorOptions` 占一个参数，另有编译期断言限制转发参数最多 4 个。
+维护项目时，函数和类型使用大驼峰，变量用小驼峰。函数显式参数最多 5 个，圈复杂度最多 8，C/C++ 源码注释密度低于每千行 1 条。安装 Lizard 后可运行 `cmake --build build-docs --target check_style` 检查参数和复杂度。命名、注释以及资源所有权仍需人工审查。`Spawn<T>` 的 `ActorOptions` 占一个参数，另有编译期断言限制转发参数最多 4 个。`if`、`else`、`for`、`while` 的语句体即使只有一行也必须使用花括号并单独换行，`.clang-format` 已启用 `InsertBraces` 自动补齐。
 
 [← 逻辑视图](01-logical.md) · [返回总览](README.md) · [下一篇　进程视图 →](03-process.md)

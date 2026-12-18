@@ -12,8 +12,9 @@ public:
         ++state.entered;
     }
     ~Resource() {
-        if (data.back() == 29)
+        if (data.back() == 29) {
             ++state.destroyed;
+        }
     }
     Resource(const Resource&) = delete;
     Resource& operator=(const Resource&) = delete;
@@ -35,8 +36,9 @@ private:
                 WaitSpec::Any({WaitSpec::Message({21}), WaitSpec::Timer(Clock::now() + 60s)}));
             Number number{};
             Check(message->Read(number) && number.value == 19);
-            if (result.reason == WakeReason::Cancelled)
+            if (result.reason == WakeReason::Cancelled) {
                 ++state->cancelled;
+            }
             context.ThrowIfCancelled();
             return {};
         });
@@ -51,8 +53,9 @@ static void StopSuspended() {
     auto& system = ActorSystem::Start(config);
     for (int i = 0; i < 12; ++i) {
         auto actor = system.Spawn<Suspended>({}, state);
-        for (int j = 0; j < 4; ++j)
+        for (int j = 0; j < 4; ++j) {
             actor.Send(9, Number{19});
+        }
     }
     Until([&] { return state->entered == 48; });
     Check(system.Stats().liveStacks == 48);
@@ -85,8 +88,9 @@ static std::any ReuseBuffers(CoroutineContext& context) {
     for (int i = 0; i < 100; ++i) {
         auto id = context.Self().Send(3, Number{i});
         auto reply = context.Await(WaitSpec::Message({3})).As<MessagePtr>();
-        if (i == 0)
+        if (i == 0) {
             first = reply;
+        }
         Number current{};
         Check(reply->Id() == id && reply->Read(current) && current.value == i);
         Check(first->Read(current) && current.value == 0);
@@ -100,7 +104,8 @@ int main() {
         TestJob(CancelAndJoin);
         TestJob(ReuseBuffers);
         ActorSystem::Stop();
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3; ++i) {
             StopSuspended();
+        }
     });
 }

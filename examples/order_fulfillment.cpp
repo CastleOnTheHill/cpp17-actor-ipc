@@ -38,19 +38,23 @@ struct Reservation {
 };
 
 static void Require(bool ok, const char* message) {
-    if (!ok)
+    if (!ok) {
         throw std::runtime_error(message);
+    }
 }
 
 class Services final : public Actor {
     void OnMessage(MessagePtr message) override {
         Request request{};
-        if (message->Type() != Query || !message->Read(request))
+        if (message->Type() != Query || !message->Read(request)) {
             return;
-        if (request.action == static_cast<uint32_t>(Action::Cancel))
+        }
+        if (request.action == static_cast<uint32_t>(Action::Cancel)) {
             ActorSystem::Instance().Ref(message->Sender()).Send(CancelOrder);
-        if (request.action != static_cast<uint32_t>(Action::Answer))
+        }
+        if (request.action != static_cast<uint32_t>(Action::Answer)) {
             return;
+        }
         Start([message, request](Context& context) -> std::any {
             context.Await(Wait::Timer(Clock::now() + 1ms));
             context.ThrowIfCancelled();
@@ -87,8 +91,9 @@ private:
         Require(result.reason == WakeReason::Message, "Service timeout");
         Answer answer{};
         Require(result.As<MessagePtr>()->Read(answer), "Bad response");
-        if (answer.value < 0)
+        if (answer.value < 0) {
             throw std::out_of_range("Out of stock");
+        }
         return answer.value;
     }
 
@@ -136,10 +141,12 @@ private:
 
     bool Pay(Context& context) {
         auto action = Action::Answer;
-        if (scenario == Scenario::PaymentTimeout)
+        if (scenario == Scenario::PaymentTimeout) {
             action = Action::Ignore;
-        if (scenario == Scenario::CustomerCancel)
+        }
+        if (scenario == Scenario::CustomerCancel) {
             action = Action::Cancel;
+        }
         auto bank = QueryAsync(context, 1, action);
         auto compliance = context.Spawn([this](Context& child) {
             Reservation resource(session->counts);
@@ -154,8 +161,9 @@ private:
     }
 
     Scenario Decide(Context& context) {
-        if (!Available(context))
+        if (!Available(context)) {
             return Scenario::OutOfStock;
+        }
         auto payment = context.Spawn([this](Context& child) { return Pay(child); });
         auto limit = scenario == Scenario::PaymentTimeout ? 40ms : 2000ms;
         auto decision = context.Await(Wait::Any({Wait::Child(payment), Wait::Message({CancelOrder}),
@@ -184,8 +192,9 @@ private:
     }
 
     void OnMessage(MessagePtr message) override {
-        if (message->Type() != Begin)
+        if (message->Type() != Begin) {
             return;
+        }
         Start([this](Context& context) -> std::any {
             auto status = Decide(context);
             Settle(context);
@@ -210,8 +219,9 @@ static void Simulate(size_t workers, Scenario scenario) {
     Require(result.wait_for(5s) == std::future_status::ready, "Order stalled");
     Require(result.get() == scenario, "Unexpected status");
     auto limit = Clock::now() + 2s;
-    while (system.Stats().liveFibers && Clock::now() < limit)
+    while (system.Stats().liveFibers && Clock::now() < limit) {
         std::this_thread::sleep_for(1ms);
+    }
     auto stats = system.Stats();
     ActorSystem::Stop();
     auto& counts = session->counts;
@@ -227,10 +237,12 @@ static void Simulate(size_t workers, Scenario scenario) {
 
 int main() {
     try {
-        for (auto workers : {1U, 4U})
+        for (auto workers : {1U, 4U}) {
             for (auto scenario : {Scenario::Sale, Scenario::OutOfStock, Scenario::PaymentTimeout,
-                                  Scenario::CustomerCancel})
+                                  Scenario::CustomerCancel}) {
                 Simulate(workers, scenario);
+            }
+        }
     } catch (const std::exception& error) {
         ActorSystem::Stop();
         std::cerr << error.what() << '\n';

@@ -21,8 +21,9 @@ Worker::Worker(Engine& engine) : engine(engine) {}
 
 Task Worker::NextTask(Cell& cell, Time now, Time& wake) {
     auto deadline = cell.NextDeadline();
-    if (deadline <= now)
+    if (deadline <= now) {
         return Task::Timer;
+    }
     if (!cell.ready.empty() && (cell.mailbox.empty() || !cell.preferMessage)) {
         cell.preferMessage = true;
         return Task::Resume;
@@ -38,8 +39,9 @@ Task Worker::NextTask(Cell& cell, Time now, Time& wake) {
 }
 
 Task Worker::Inspect(Cell& cell, Time now, Time& wake) {
-    if (cell.stopping)
+    if (cell.stopping) {
         return Task::Stop;
+    }
     if (cell.starting) {
         cell.starting = false;
         return Task::Start;
@@ -58,13 +60,15 @@ Task Worker::Inspect(Cell& cell, Time now, Time& wake) {
 bool Worker::Scan(Time now, Time& wake) {
     for (auto it = actors.begin(); it != actors.end(); ++it) {
         task = Inspect(**it, now, wake);
-        if (task == Task::None)
+        if (task == Task::None) {
             continue;
+        }
         selected = *it;
-        if (task == Task::Stop)
+        if (task == Task::Stop) {
             actors.erase(it);
-        else
+        } else {
             actors.splice(actors.end(), actors, it);
+        }
         return true;
     }
     return false;
@@ -73,15 +77,18 @@ bool Worker::Scan(Time now, Time& wake) {
 bool Worker::Select() {
     std::unique_lock lock(engine.mutex);
     for (;;) {
-        if (actors.empty() && engine.stopping)
+        if (actors.empty() && engine.stopping) {
             return false;
+        }
         auto wake = Time::max();
-        if (Scan(Clock::now(), wake))
+        if (Scan(Clock::now(), wake)) {
             return true;
-        if (wake == Time::max())
+        }
+        if (wake == Time::max()) {
             changed.wait(lock);
-        else
+        } else {
             changed.wait_until(lock, wake);
+        }
     }
 }
 
@@ -131,8 +138,9 @@ void Worker::Run() {
             Execute();
         } catch (...) {
             selected->Report(0, std::current_exception());
-            if (task == Task::Start)
+            if (task == Task::Start) {
                 engine.Configure(selected->actor->Self(), std::nullopt);
+            }
         }
         currentCell = nullptr;
         selected.reset();

@@ -12,8 +12,9 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 inline void Check(bool ok, int line = __builtin_LINE()) {
-    if (!ok)
+    if (!ok) {
         throw std::runtime_error("Failed at line " + std::to_string(line));
+    }
 }
 
 template <class Exception, class Action> void Throws(Action action, int line = __builtin_LINE()) {

@@ -26,8 +26,9 @@ Stack::Stack(Engine& engine) : engine(engine) {
     const size_t usable = (bytes + page - 1) / page * page;
     mappingSize = usable + 2 * page;
     mapping = ::mmap(nullptr, mappingSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mapping == MAP_FAILED)
+    if (mapping == MAP_FAILED) {
         throw std::bad_alloc();
+    }
     auto* bottom = static_cast<char*>(mapping) + page;
     if (::mprotect(bottom, usable, PROT_READ | PROT_WRITE) != 0) {
         ::munmap(mapping, mappingSize);
@@ -49,8 +50,9 @@ Stack::~Stack() {
 Fiber::Fiber(Cell& cell, FiberId id, Actor::CoroutineBody body, FiberId parent)
     : cell(cell), id(id), body(std::move(body)), parent(parent), stack(cell.owner.engine) {
     auto& state = stack.context.state;
-    if (::getcontext(&state) != 0)
+    if (::getcontext(&state) != 0) {
         throw std::system_error(errno, std::generic_category());
+    }
     state.uc_stack.ss_sp = const_cast<void*>(stack.context.bottom);
     state.uc_stack.ss_size = stack.context.size;
     state.uc_stack.ss_flags = 0;
@@ -64,8 +66,9 @@ static void Switch(Context& from, Context& to, bool finalExit = false) {
 #else
     (void)finalExit;
 #endif
-    if (::swapcontext(&from.state, &to.state) != 0)
+    if (::swapcontext(&from.state, &to.state) != 0) {
         std::terminate();
+    }
 #ifdef AR_ASAN
     __sanitizer_finish_switch_fiber(from.fakeStack, nullptr, nullptr);
 #endif
@@ -108,8 +111,9 @@ void Fiber::Suspend() {
 }
 
 void Fiber::Update(const MessagePtr& message, Time now) {
-    if (!wait || wait->done)
+    if (!wait || wait->done) {
         return;
+    }
     try {
         wait->Update(*this, message, now);
     } catch (...) {
@@ -117,8 +121,9 @@ void Fiber::Update(const MessagePtr& message, Time now) {
         wait->result.reason = WakeReason::Error;
         wait->done = true;
     }
-    if (wait->done)
+    if (wait->done) {
         Wake();
+    }
 }
 
 void Fiber::Wake() {
@@ -134,29 +139,35 @@ void Fiber::RequestCancel() {
 }
 
 void Fiber::CancelDirectChildren() {
-    for (const auto& [childId, child] : children)
-        if (child.lifetime == ChildLifetime::CancelWithParent && !child.completion)
+    for (const auto& [childId, child] : children) {
+        if (child.lifetime == ChildLifetime::CancelWithParent && !child.completion) {
             cell.fibers.at(childId)->RequestCancel();
+        }
+    }
 }
 
 void Fiber::CancelDescendants() {
-    if (children.empty())
+    if (children.empty()) {
         return;
+    }
     CancelDirectChildren();
     for (auto it = cell.fibers.upper_bound(id); it != cell.fibers.end(); ++it) {
         auto& younger = *it->second;
-        if (younger.cancelled)
+        if (younger.cancelled) {
             younger.CancelDirectChildren();
+        }
     }
 }
 
 void Fiber::Finish() {
-    if (!cancelled)
+    if (!cancelled) {
         CancelDescendants();
+    }
     auto found = cell.fibers.find(parent);
     if (found == cell.fibers.end()) {
-        if (outcome.error)
+        if (outcome.error) {
             cell.Report(id, outcome.error);
+        }
         return;
     }
     auto& owner = *found->second;
@@ -165,8 +176,9 @@ void Fiber::Finish() {
 }
 
 FiberId Cell::Launch(Actor::CoroutineBody body, FiberId parent) {
-    if (!body)
+    if (!body) {
         throw std::invalid_argument("Empty coroutine");
+    }
     auto& runtime = owner.engine;
     if (runtime.liveFibers.fetch_add(1) >= runtime.config.maxFibers) {
         --runtime.liveFibers;
@@ -190,8 +202,9 @@ void Cell::ResumeOne() {
     parked.splice(parked.end(), ready, ready.begin());
     auto& fiber = *fibers.at(id);
     fiber.Resume();
-    if (!fiber.done)
+    if (!fiber.done) {
         return;
+    }
     fiber.Finish();
     parked.erase(fiber.queuePosition);
     fibers.erase(id);
@@ -200,32 +213,37 @@ void Cell::ResumeOne() {
 
 bool Cell::Cancel(FiberId id) {
     auto found = fibers.find(id);
-    if (found == fibers.end() || found->second->cancelled)
+    if (found == fibers.end() || found->second->cancelled) {
         return false;
+    }
     found->second->RequestCancel();
     found->second->CancelDescendants();
     return true;
 }
 
 void Cell::CancelAll() {
-    for (auto& entry : fibers)
+    for (auto& entry : fibers) {
         entry.second->RequestCancel();
-    while (!ready.empty())
+    }
+    while (!ready.empty()) {
         ResumeOne();
+    }
 }
 
 void Cell::UpdateWaits(const MessagePtr& message) {
     auto now = Clock::now();
-    for (auto& entry : fibers)
+    for (auto& entry : fibers) {
         entry.second->Update(message, now);
+    }
 }
 
 Time Cell::NextDeadline() const {
     auto time = Time::max();
     for (auto& entry : fibers) {
         auto& wait = entry.second->wait;
-        if (wait)
+        if (wait) {
             time = std::min(time, wait->NextDeadline());
+        }
     }
     return time;
 }
@@ -235,8 +253,9 @@ namespace actor_runtime {
 OperationCancelled::OperationCancelled() : std::runtime_error("Coroutine cancelled") {}
 CoroutineContext::CoroutineContext(detail::Fiber& fiber) : fiber(fiber) {}
 void CoroutineContext::CheckOwner() const {
-    if (detail::currentFiber != &fiber)
+    if (detail::currentFiber != &fiber) {
         throw std::logic_error("Inactive coroutine");
+    }
 }
 ActorRef CoroutineContext::Self() const noexcept {
     return fiber.cell.actor->Self();
@@ -245,13 +264,15 @@ bool CoroutineContext::CancellationRequested() const noexcept {
     return fiber.cancelled;
 }
 void CoroutineContext::ThrowIfCancelled() const {
-    if (fiber.cancelled)
+    if (fiber.cancelled) {
         throw OperationCancelled();
+    }
 }
 bool CoroutineContext::Cancel(FiberId id) {
     CheckOwner();
-    if (!fiber.children.count(id))
+    if (!fiber.children.count(id)) {
         throw std::invalid_argument("Unknown child");
+    }
     return fiber.cell.Cancel(id);
 }
 
@@ -276,10 +297,12 @@ WaitResult CoroutineContext::Await(WaitSpec spec) {
     if (!fiber.cancelled) {
         auto node = std::make_unique<detail::WaitNode>(std::move(spec), fiber);
         node->Update(fiber, nullptr, detail::Clock::now());
-        if (node->done)
+        if (node->done) {
             return std::move(node->result);
-        if (std::current_exception() || std::uncaught_exceptions())
+        }
+        if (std::current_exception() || std::uncaught_exceptions()) {
             throw std::logic_error("Leave the exception handler before suspending");
+        }
         fiber.wait = std::move(node);
         fiber.Suspend();
         result = std::move(fiber.wait->result);

@@ -7,10 +7,12 @@
 
 class Sink final : public Actor {
     void OnMessage(MessagePtr message) override {
-        if (message->Type() == 10)
+        if (message->Type() == 10) {
             StopSelf();
-        if (message->Type() == 11)
+        }
+        if (message->Type() == 11) {
             SetIdleTimeout(30ms);
+        }
         if (message->Type() == 12) {
             message->Reply(13);
             StopSelf();
@@ -275,8 +277,9 @@ static void DepthBoundary() {
         context.Self().Send(25);
         auto result = context.Await(wait);
         auto* cursor = &result;
-        for (size_t i = 1; i < WaitSpec::maxDepth; ++i)
+        for (size_t i = 1; i < WaitSpec::maxDepth; ++i) {
             cursor = &cursor->children.at(0);
+        }
         Check(cursor->reason == WakeReason::Message);
         auto copy = std::move(wait);
         Check(copy.Kind() == WaitKind::All);
@@ -296,8 +299,9 @@ int main(int argc, char** argv) {
         {"depth", DepthBoundary}, {"address", RealAddress},  {"branches", BranchIsolation}};
     int result = 0;
     for (auto& entry : cases) {
-        if (argc > 1 && std::string(argv[1]) != entry.name)
+        if (argc > 1 && std::string(argv[1]) != entry.name) {
             continue;
+        }
         std::cout << entry.name << std::endl;
         result |= Run(entry.test);
     }
