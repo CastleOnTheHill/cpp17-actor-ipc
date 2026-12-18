@@ -46,8 +46,9 @@ private:
         Start([this](CoroutineContext& context) -> std::any {
             events->busy = true;
             auto result = context.Await(WaitSpec::Message({55}));
-            if (result.reason == WakeReason::Cancelled)
+            if (result.reason == WakeReason::Cancelled) {
                 events->cancelSeen = true;
+            }
             events->busy = false;
             context.ThrowIfCancelled();
             return {};
@@ -196,13 +197,16 @@ static void ManyProducers() {
     auto events = std::make_shared<Events>();
     auto ref = system.Spawn<Recorder>({"sink"}, events);
     std::vector<std::thread> threads;
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 6; ++i) {
         threads.emplace_back([ref] {
-            for (int n = 0; n < 40; ++n)
+            for (int n = 0; n < 40; ++n) {
                 ref.Send(1);
+            }
         });
-    for (auto& thread : threads)
+    }
+    for (auto& thread : threads) {
         thread.join();
+    }
     Until([&] { return events->received == 240; });
     ActorSystem::Stop();
 }

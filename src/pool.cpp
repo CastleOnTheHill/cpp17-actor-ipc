@@ -3,19 +3,22 @@
 namespace actor_runtime::detail {
 static size_t SizeClass(size_t bytes) {
     size_t bin = 0;
-    while (bytes > (64U << bin))
+    while (bytes > (64U << bin)) {
         ++bin;
+    }
     return bin;
 }
 
 PayloadPool::PayloadPool(size_t count) {
-    for (auto& bin : bins)
+    for (auto& bin : bins) {
         bin.reserve(count);
+    }
 }
 
 PayloadPool::Buffer PayloadPool::Copy(const void* data, size_t size) {
-    if (!size)
+    if (!size) {
         return {};
+    }
     auto index = SizeClass(size);
     Buffer result;
     {
@@ -33,13 +36,15 @@ PayloadPool::Buffer PayloadPool::Copy(const void* data, size_t size) {
 }
 
 void PayloadPool::Release(Buffer buffer) {
-    if (buffer.empty())
+    if (buffer.empty()) {
         return;
+    }
     auto index = SizeClass(buffer.size());
     buffer.clear();
     std::lock_guard lock(mutex);
     auto& bin = bins[index];
-    if (bin.size() < bin.capacity())
+    if (bin.size() < bin.capacity()) {
         bin.push_back(std::move(buffer));
+    }
 }
 }

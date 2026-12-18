@@ -11,19 +11,22 @@ Cell& Engine::Resolve(const Destination& target) {
     ActorId id = target.instance;
     if (!id) {
         auto it = names.find(target.address.name);
-        if (it == names.end())
+        if (it == names.end()) {
             throw RuntimeError(ArActorNotFound);
+        }
         id = it->second;
     }
     auto cell = Lookup(id);
-    if (!cell)
+    if (!cell) {
         throw RuntimeError(ArActorStopped);
+    }
     return *cell;
 }
 
 void Engine::CheckPayloadSize(size_t size) const {
-    if (size > config.maxMessageSize)
+    if (size > config.maxMessageSize) {
         throw RuntimeError(ArTooLarge);
+    }
 }
 
 MessageId Engine::Send(const Destination& target, ArRequest request, MessageId correlation,
@@ -36,23 +39,26 @@ MessageId Engine::Send(const Destination& target, ArRequest request, MessageId c
 
 void Engine::RoutePacket(const Destination& target, const Packet& packet) {
     CheckPayloadSize(packet.size);
-    if (!target.instance && !ValidName(target.address.name))
+    if (!target.instance && !ValidName(target.address.name)) {
         throw RuntimeError(ArInvalidArgument);
+    }
     auto& name = target.address.system;
     if (name.empty() || name == config.name) {
         Deliver(target, packet);
         return;
     }
-    if (!config.enableIpc || !ValidName(name))
+    if (!config.enableIpc || !ValidName(name)) {
         throw RuntimeError(ArSystemNotFound);
+    }
     std::lock_guard lock(mutex);
     RequireRunning();
     transport.Send(target, packet);
 }
 
 void Engine::Deliver(const Destination& target, const Packet& packet) {
-    if (target.epoch && target.epoch != epoch)
+    if (target.epoch && target.epoch != epoch) {
         throw RuntimeError(ArActorStopped);
+    }
     auto message = std::make_shared<Message>();
     message->type = packet.type;
     message->id = packet.id;
@@ -69,8 +75,9 @@ void Engine::Deliver(const Destination& target, const Packet& packet) {
         return;
     }
     auto& cell = Resolve(target);
-    if (cell.mailbox.size() >= config.maxMailboxSize)
+    if (cell.mailbox.size() >= config.maxMailboxSize) {
         throw RuntimeError(ArMailboxFull);
+    }
     cell.mailbox.push_back(std::move(message));
     BindCaller(packet, cell.actor->Id());
     cell.lastMessage = Clock::now();
@@ -78,11 +85,13 @@ void Engine::Deliver(const Destination& target, const Packet& packet) {
 }
 
 void Engine::BindCaller(const Packet& packet, ActorId actor) {
-    if (packet.source.actor != anonymousId || packet.source.epoch != epoch)
+    if (packet.source.actor != anonymousId || packet.source.epoch != epoch) {
         return;
+    }
     auto found = calls.find(packet.id);
-    if (found != calls.end())
+    if (found != calls.end()) {
         found->second->localTarget = actor;
+    }
 }
 
 void Engine::FailCalls(ActorId actor) {
@@ -115,8 +124,9 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
     {
         std::lock_guard lock(mutex);
         RequireRunning();
-        if (calls.size() >= config.maxPendingCalls)
+        if (calls.size() >= config.maxPendingCalls) {
             throw RuntimeError(ArLimitReached);
+        }
         calls.emplace(packet.id, &pending);
     }
     try {
@@ -125,15 +135,17 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
         pending.changed.wait_until(lock, deadline,
                                    [&] { return stopping || pending.stopped || pending.response; });
         calls.erase(packet.id);
-        if (!pending.response)
+        if (!pending.response) {
             RequireRunning();
+        }
     } catch (...) {
         std::lock_guard lock(mutex);
         calls.erase(packet.id);
         throw;
     }
-    if (!pending.response)
+    if (!pending.response) {
         throw RuntimeError(pending.stopped ? ArActorStopped : ArTimeout);
+    }
     return std::move(pending.response);
 }
 }
@@ -158,14 +170,16 @@ MessageId ActorRef::Send(TypeId typeId) const {
 }
 MessageId ActorRef::SendBytes(TypeId typeId, const void* data, size_t size,
                               MessageId correlation) const {
-    if (!id || id == anonymousId)
+    if (!id || id == anonymousId) {
         throw RuntimeError(ArInvalidArgument);
+    }
     return Acquire()->Send({{}, id}, {typeId, data, size}, correlation, SenderId());
 }
 
 Message::~Message() {
-    if (auto owner = pool.lock())
+    if (auto owner = pool.lock()) {
         owner->Release(std::move(bytes));
+    }
 }
 TypeId Message::Type() const noexcept {
     return type;
@@ -199,10 +213,12 @@ MessageId Message::Reply(TypeId typeId) const {
 }
 MessageId Message::ReplyBytes(TypeId typeId, const void* data, size_t size) const {
     auto engine = Acquire();
-    if (!CanReply())
+    if (!CanReply()) {
         throw RuntimeError(ArInvalidArgument);
-    if (localEpoch != engine->epoch)
+    }
+    if (localEpoch != engine->epoch) {
         throw RuntimeError(ArActorStopped);
+    }
     return engine->Send({{source.system, {}}, source.actor, source.epoch}, {typeId, data, size}, id,
                         detail::SenderId());
 }

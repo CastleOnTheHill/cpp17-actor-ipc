@@ -5,12 +5,15 @@ namespace actor_runtime {
 WaitSpec::WaitSpec(WaitKind kind) : kind(kind) {}
 WaitSpec::WaitSpec(WaitKind kind, std::vector<WaitSpec> children)
     : kind(kind), children(std::move(children)) {
-    if (this->children.empty())
+    if (this->children.empty()) {
         throw std::invalid_argument("Empty wait");
-    for (const auto& branch : this->children)
+    }
+    for (const auto& branch : this->children) {
         depth = std::max(depth, branch.depth + 1);
-    if (depth > maxDepth)
+    }
+    if (depth > maxDepth) {
         throw std::length_error("Wait tree too deep");
+    }
 }
 WaitSpec WaitSpec::Message(MessageKey key) {
     WaitSpec spec(WaitKind::Message);
@@ -40,20 +43,24 @@ WaitKind WaitSpec::Kind() const noexcept {
     return kind;
 }
 void WaitResult::RethrowIfError() const {
-    if (error)
+    if (error) {
         std::rethrow_exception(error);
+    }
 }
 
 namespace detail {
 WaitNode::WaitNode(WaitSpec input, const Fiber& owner) : spec(std::move(input)) {
-    if (spec.kind == WaitKind::Child && !owner.children.count(spec.child))
+    if (spec.kind == WaitKind::Child && !owner.children.count(spec.child)) {
         throw std::invalid_argument("Unknown child");
-    if (spec.depth > 1 && spec.children.empty())
+    }
+    if (spec.depth > 1 && spec.children.empty()) {
         throw std::invalid_argument("Empty composite wait");
+    }
     auto inputs = std::move(spec.children);
     branches.reserve(inputs.size());
-    for (auto& part : inputs)
+    for (auto& part : inputs) {
         branches.emplace_back(std::move(part), owner);
+    }
 }
 
 bool WaitNode::Matches(const MessagePtr& message) const {
@@ -61,8 +68,9 @@ bool WaitNode::Matches(const MessagePtr& message) const {
            spec.key.correlationId == message->CorrelationId();
 }
 void WaitNode::Update(const Fiber& owner, const MessagePtr& message, Time now) {
-    if (done)
+    if (done) {
         return;
+    }
     switch (spec.kind) {
     case WaitKind::Message:
         if (Matches(message)) {
@@ -85,8 +93,9 @@ void WaitNode::Update(const Fiber& owner, const MessagePtr& message, Time now) {
 
 void WaitNode::UpdateChild(const Fiber& owner) {
     const auto& completion = owner.children.at(spec.child).completion;
-    if (!completion)
+    if (!completion) {
         return;
+    }
     done = true;
     try {
         result = *completion;
@@ -132,13 +141,16 @@ void WaitNode::Collect() {
 }
 
 Time WaitNode::NextDeadline() const {
-    if (done)
+    if (done) {
         return Time::max();
-    if (spec.kind == WaitKind::Timer)
+    }
+    if (spec.kind == WaitKind::Timer) {
         return spec.deadline;
+    }
     Time next = Time::max();
-    for (auto& part : branches)
+    for (auto& part : branches) {
         next = std::min(next, part.NextDeadline());
+    }
     return next;
 }
 }

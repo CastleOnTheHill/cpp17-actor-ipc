@@ -39,12 +39,14 @@ static std::any Stress(CoroutineContext& context) {
 
 static std::any Wave(CoroutineContext& context) {
     std::vector<WaitSpec> children;
-    for (unsigned i = 0; i < 12; ++i)
+    for (unsigned i = 0; i < 12; ++i) {
         children.push_back(WaitSpec::Child(context.Spawn(Stress)));
+    }
     auto result = context.Await(WaitSpec::All(std::move(children)));
     result.RethrowIfError();
-    for (auto& child : result.children)
+    for (auto& child : result.children) {
         Check(child.As<int>() == 123);
+    }
     return {};
 }
 
@@ -63,8 +65,9 @@ static std::any PayloadLifetime(CoroutineContext& context) {
 int main() {
     return Run([] {
         auto& system = ActorSystem::Start();
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3; ++i) {
             TestJob(Wave);
+        }
         TestJob(PayloadLifetime);
         auto stats = system.Stats();
         Check(stats.fiberSwitches >= 2 * 36 * 13);

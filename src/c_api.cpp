@@ -4,8 +4,9 @@
 namespace {
 using namespace actor_runtime;
 ActorAddress Target(ArAddress target, ArRequest request) {
-    if (!target.actor || (!request.data && request.size))
+    if (!target.actor || (!request.data && request.size)) {
         throw RuntimeError(ArInvalidArgument);
+    }
     return {target.system ? target.system : "", target.actor};
 }
 
@@ -26,27 +27,32 @@ ArStatus ArSend(ArAddress target, uint32_t typeId, const void* data, size_t size
         ArRequest request{typeId, data, size};
         auto address = Target(target, request);
         auto id = detail::Acquire()->Send({address}, request, noCorrelation, detail::anonymousId);
-        if (messageId)
+        if (messageId) {
             *messageId = id;
+        }
         return ArOk;
     });
 }
 
 ArStatus ArCall(ArAddress target, ArRequest request, ArResponse* response, uint32_t timeoutMs) {
-    if (detail::workerThread)
+    if (detail::workerThread) {
         return ArWouldDeadlock;
-    if (!response || (!response->data && response->capacity))
+    }
+    if (!response || (!response->data && response->capacity)) {
         return ArInvalidArgument;
+    }
     auto deadline = detail::Clock::now() + detail::Duration(timeoutMs);
     return Guard([&] {
         auto address = Target(target, request);
         auto result = detail::Acquire()->Call(address, request, deadline);
         response->typeId = result->Type();
         response->size = result->Size();
-        if (response->capacity < response->size)
+        if (response->capacity < response->size) {
             return ArBufferTooSmall;
-        if (response->size)
+        }
+        if (response->size) {
             std::memcpy(response->data, result->Data(), response->size);
+        }
         return ArOk;
     });
 }
