@@ -18,7 +18,7 @@ cmake --build build-docs -j4
 
 - `order_fulfillment` 会输出八行结果。先看只有一个 worker 的四行。为什么等待报价时，提供报价的 Actor 还能运行？[进程视图](03-process.md)从切换点解释。
 - `ipc` 会自行启动子进程，父子进程各注册一个 `echo`。正常退出码为 0；默认 `Warn` 级别下会在 stdout 看到启动探测、锁冲突和异常帧产生的告警日志，可在 [DFX 日志](07-dfx.md) 中查看各日志点。想看数据变化，从 [C 客户端的 42](../tests/client.c) 追到 [C++ 服务端的 43](../tests/ipc.cpp)。
-- CTest 包含八组功能测试。配置时能找到 Lizard 还会多一项 `function_limits`。完整验证条件见[验收记录](../VERIFICATION.md)。
+- CTest 包含九组功能测试。配置时能找到 Lizard 还会多一项 `function_limits`。完整验证条件见[验收记录](../VERIFICATION.md)。
 
 ## 用 4+1 视图读同一个系统
 

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -10,7 +11,7 @@ namespace actor_runtime {
 namespace {
 struct LogSink {
     std::recursive_mutex mutex;
-    LogHandler handler;
+    std::shared_ptr<LogHandler> handler;
 };
 
 LogSink& Sink() {
@@ -32,9 +33,13 @@ bool Log::IsEnabled(LogLevel level) noexcept {
     return static_cast<int>(level) >= static_cast<int>(GetLevel());
 }
 void Log::SetHandler(LogHandler handler) {
+    std::shared_ptr<LogHandler> next;
+    if (handler) {
+        next = std::make_shared<LogHandler>(std::move(handler));
+    }
     auto& sink = Sink();
     std::lock_guard<std::recursive_mutex> lock(sink.mutex);
-    sink.handler = std::move(handler);
+    sink.handler = std::move(next);
 }
 const char* Log::LevelName(LogLevel level) noexcept {
     static const char* const names[] = {"DEBUG", "INFO", "WARN", "ERROR", "FATAL"};
@@ -48,8 +53,9 @@ void Log::Write(LogLevel level, std::string_view message) noexcept {
     try {
         auto& sink = Sink();
         std::lock_guard<std::recursive_mutex> lock(sink.mutex);
-        if (sink.handler) {
-            sink.handler(level, message);
+        auto handler = sink.handler;
+        if (handler) {
+            (*handler)(level, message);
             return;
         }
         std::cout << '[' << LevelName(level) << "] " << message << std::endl;

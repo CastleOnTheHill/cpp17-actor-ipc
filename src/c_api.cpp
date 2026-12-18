@@ -14,12 +14,14 @@ template <class Function> ArStatus Guard(Function function) noexcept {
     try {
         return function();
     } catch (const RuntimeError& error) {
-        detail::LogLine(LogLevel::Debug)
-            << "C API error status=" << static_cast<int>(error.Status())
-            << " message=" << error.what();
+        detail::LogSafe(LogLevel::Debug, [&](std::ostream& out) {
+            out << "C API error status=" << static_cast<int>(error.Status())
+                << " message=" << error.what();
+        });
         return error.Status();
     } catch (...) {
-        detail::LogLine(LogLevel::Error) << "C API unexpected error";
+        detail::LogSafe(LogLevel::Error,
+                        [](std::ostream& out) { out << "C API unexpected error"; });
         return ArInternalError;
     }
 }

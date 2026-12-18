@@ -1,11 +1,57 @@
 #include "actor_runtime/log.h"
 #include "check.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdlib>
+#include <exception>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace {
+std::atomic<int> failNextAllocation{0};
+std::atomic<bool> injectWhatCalled{false};
+}
+
+void* operator new(std::size_t size) {
+    int current = failNextAllocation.load(std::memory_order_relaxed);
+    while (current > 0) {
+        if (failNextAllocation.compare_exchange_weak(current, current - 1,
+                                                     std::memory_order_relaxed)) {
+            throw std::bad_alloc();
+        }
+    }
+    void* memory = std::malloc(size == 0 ? 1 : size);
+    if (!memory) {
+        throw std::bad_alloc();
+    }
+    return memory;
+}
+
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+
+void operator delete(void* memory) noexcept {
+    std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t) noexcept {
+    std::free(memory);
+}
+
+void operator delete[](void* memory) noexcept {
+    std::free(memory);
+}
+
+void operator delete[](void* memory, std::size_t) noexcept {
+    std::free(memory);
+}
 
 namespace {
 struct Record {
@@ -174,6 +220,171 @@ void Runtime() {
     Check(collector.Has(LogLevel::Info, "actor stopping"));
     Check(collector.Has(LogLevel::Info, "system stopped"));
 }
+
+void SelfUnregister() {
+    LogReset reset;
+    Log::SetLevel(LogLevel::Info);
+    auto resource = std::make_shared<int>(7);
+    std::weak_ptr<int> watch = resource;
+    bool aliveAfterUnregister = false;
+    Log::SetHandler([resource, &aliveAfterUnregister, &watch](LogLevel, std::string_view) {
+        Log::SetHandler({});
+        aliveAfterUnregister = !watch.expired();
+    });
+    resource.reset();
+    Check(!watch.expired());
+    Log::Write(LogLevel::Info, "self unregister");
+    Check(aliveAfterUnregister);
+    Check(watch.expired());
+}
+
+void ReplaceInCallback() {
+    LogReset reset;
+    Log::SetLevel(LogLevel::Info);
+    auto oldResource = std::make_shared<int>(1);
+    std::weak_ptr<int> watch = oldResource;
+    bool oldAliveAfterReplace = false;
+    int replacedCalls = 0;
+    Log::SetHandler(
+        [oldResource, &oldAliveAfterReplace, &watch, &replacedCalls](LogLevel, std::string_view) {
+            Log::SetHandler([&replacedCalls](LogLevel, std::string_view) { ++replacedCalls; });
+            oldAliveAfterReplace = !watch.expired();
+        });
+    oldResource.reset();
+    Log::Write(LogLevel::Info, "first");
+    Check(oldAliveAfterReplace);
+    Check(watch.expired());
+    Check(replacedCalls == 0);
+    Log::Write(LogLevel::Info, "second");
+    Check(replacedCalls == 1);
+}
+
+struct InjectedFailure : std::exception {
+    const char* what() const noexcept override {
+        injectWhatCalled.store(true);
+        failNextAllocation.store(1);
+        return "injected allocation failure while extracting exception text for logging; this "
+               "message is deliberately long enough to bypass small-string optimization";
+    }
+};
+
+struct FaultState {
+    std::atomic<int> hookCalls{0};
+    std::atomic<int> stopCalls{0};
+};
+
+class FaultActor final : public Actor {
+public:
+    enum class Mode { Callback, Hook, Stop };
+    FaultActor(Mode mode, std::shared_ptr<FaultState> state)
+        : mode(mode), state(std::move(state)) {}
+
+private:
+    void OnMessage(MessagePtr message) override {
+        if (message->Type() != 1) {
+            return;
+        }
+        if (mode != Mode::Stop) {
+            throw InjectedFailure();
+        }
+    }
+    void OnCoroutineError(FiberId, std::exception_ptr) override {
+        ++state->hookCalls;
+        if (mode == Mode::Hook) {
+            throw InjectedFailure();
+        }
+    }
+    void OnStop(StopReason) override {
+        ++state->stopCalls;
+        if (mode == Mode::Stop) {
+            throw InjectedFailure();
+        }
+    }
+    Mode mode;
+    std::shared_ptr<FaultState> state;
+};
+
+struct InjectionReset {
+    ~InjectionReset() {
+        failNextAllocation.store(0);
+        injectWhatCalled.store(false);
+    }
+};
+
+void StopAndWait(ActorSystem& system, ActorRef ref) {
+    Check(system.StopActor(ref));
+    Until([&] { return system.Stats().liveActors == 0; });
+}
+
+void FaultCallback() {
+    LogReset reset;
+    InjectionReset injectionReset;
+    Log::SetLevel(LogLevel::Warn);
+    Log::SetHandler({});
+    auto state = std::make_shared<FaultState>();
+    auto& system = ActorSystem::Start();
+    auto ref = system.Spawn<FaultActor>({"fault-callback"}, FaultActor::Mode::Callback, state);
+    ref.Send(1);
+    Until([&] { return state->hookCalls.load() == 1; });
+    StopAndWait(system, ref);
+    Check(system.Stats().callbackErrors == 1);
+    Check(state->stopCalls.load() == 1);
+    Check(injectWhatCalled.load());
+    Check(failNextAllocation.load() == 0);
+    ActorSystem::Stop();
+}
+
+void FaultHook() {
+    LogReset reset;
+    InjectionReset injectionReset;
+    Log::SetLevel(LogLevel::Warn);
+    Log::SetHandler({});
+    auto state = std::make_shared<FaultState>();
+    auto& system = ActorSystem::Start();
+    auto ref = system.Spawn<FaultActor>({"fault-hook"}, FaultActor::Mode::Hook, state);
+    ref.Send(1);
+    Until([&] { return state->hookCalls.load() == 1; });
+    StopAndWait(system, ref);
+    Check(system.Stats().callbackErrors == 2);
+    Check(state->stopCalls.load() == 1);
+    Check(injectWhatCalled.load());
+    Check(failNextAllocation.load() == 0);
+    ActorSystem::Stop();
+}
+
+void FaultStop() {
+    LogReset reset;
+    InjectionReset injectionReset;
+    Log::SetLevel(LogLevel::Warn);
+    Log::SetHandler({});
+    auto state = std::make_shared<FaultState>();
+    auto& system = ActorSystem::Start();
+    auto ref = system.Spawn<FaultActor>({"fault-stop"}, FaultActor::Mode::Stop, state);
+    StopAndWait(system, ref);
+    Check(system.Stats().callbackErrors == 1);
+    Check(state->stopCalls.load() == 1);
+    Check(injectWhatCalled.load());
+    Check(failNextAllocation.load() == 0);
+    ActorSystem::Stop();
+}
+
+void FaultFiltered() {
+    LogReset reset;
+    InjectionReset injectionReset;
+    Log::SetLevel(LogLevel::Fatal);
+    Log::SetHandler({});
+    auto state = std::make_shared<FaultState>();
+    auto& system = ActorSystem::Start();
+    auto ref = system.Spawn<FaultActor>({"fault-filtered"}, FaultActor::Mode::Callback, state);
+    ref.Send(1);
+    Until([&] { return state->hookCalls.load() == 1; });
+    StopAndWait(system, ref);
+    Check(system.Stats().callbackErrors == 1);
+    Check(state->stopCalls.load() == 1);
+    Check(!injectWhatCalled.load());
+    Check(failNextAllocation.load() == 0);
+    ActorSystem::Stop();
+}
 }
 
 int main() {
@@ -185,5 +396,11 @@ int main() {
         Reentrant();
         Threads();
         Runtime();
+        SelfUnregister();
+        ReplaceInCallback();
+        FaultCallback();
+        FaultHook();
+        FaultStop();
+        FaultFiltered();
     });
 }

@@ -151,8 +151,10 @@ actor_runtime::Log::SetHandler([](actor_runtime::LogLevel level, std::string_vie
 
 - [src/log.cpp](../src/log.cpp) 用函数内静态对象保存全局阈值、锁和回调，并有意不释放日志状态，保证 `atexit` 和静态析构期间仍可记录日志。
 - 写日志在任意线程安全；判断级别、写默认流和调用回调都由日志模块串行化，递归回调使用递归锁避免同线程自锁。
+- `Log::Write` 在锁内对当前回调保存 `shared_ptr` 快照：回调中注销或替换自身不会提前销毁正在执行的闭包，旧闭包在回调返回后才释放，后续日志使用新的回调或恢复 `std::cout`。
+- 错误处理路径使用内部 `detail::LogSafe`：先判断级别，再把异常文本提取、格式化和输出全部放进不抛异常的辅助函数，日志构造失败（例如 `std::bad_alloc`）不会改变原有的异常上报、`OnCoroutineError` 调用和清理流程。
 - 关闭的级别不会格式化内部流，也不会调用回调或写 `std::cout`。
 - 清理路径中明确忽略的返回值只保留在无法恢复的收尾动作（如 `CloseQuietly` 的 `close`、`Unmap` 的 `munmap`、`ReleaseLock` 的 `unlink`），并通过注释说明原因；可能影响行为或可观测的返回值会检查并转为日志或异常，例如 `setsockopt`、socket 清理、`atexit` 注册和测试中的 `close`。
-- [tests/logging.cpp](../tests/logging.cpp) 作为 CTest 的 `logging` 用例，覆盖级别阈值与名称、默认 `std::cout` 输出、回调替换与恢复、回调异常吞噬、同线程重入、多线程并发，以及运行库在 `Info` 级别实际产生的生命周期日志。
+- [tests/logging.cpp](../tests/logging.cpp) 作为 CTest 的 `logging` 用例，覆盖级别阈值与名称、默认 `std::cout` 输出、回调替换与恢复、回调异常吞噬、同线程重入、多线程并发、运行库 `Info` 生命周期日志，以及回调自行注销/替换和回调、`OnCoroutineError`、`OnStop` 异常路径下的日志分配失败注入。
 
 [← 动手实验](06-lab.md) · [总览](README.md) · [仓库首页](../README.md)

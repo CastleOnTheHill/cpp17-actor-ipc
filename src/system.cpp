@@ -227,7 +227,8 @@ ActorSystem& ActorSystem::Start(Config config) {
     try {
         engine->Start();
     } catch (const std::exception& error) {
-        LogLine(LogLevel::Error) << "system start failed: " << error.what();
+        LogSafe(LogLevel::Error,
+                [&](std::ostream& out) { out << "system start failed: " << error.what(); });
         throw;
     }
     LogLine(LogLevel::Info) << "system started name=" << engine->config.name

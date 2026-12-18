@@ -32,15 +32,19 @@ Cell::Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout)
 
 void Cell::Report(FiberId id, std::exception_ptr error) {
     ++owner.engine.errors;
-    LogLine(LogLevel::Error) << "actor callback error name=" << actor->Name() << " fiber=" << id
-                             << " error=" << ErrorText(error);
+    LogSafe(LogLevel::Error, [&](std::ostream& out) {
+        out << "actor callback error name=" << actor->Name() << " fiber=" << id
+            << " error=" << ErrorText(error);
+    });
     try {
         actor->OnCoroutineError(id, error);
     } catch (...) {
         ++owner.engine.errors;
-        LogLine(LogLevel::Error) << "OnCoroutineError failed name=" << actor->Name()
-                                 << " fiber=" << id
-                                 << " error=" << ErrorText(std::current_exception());
+        auto failure = std::current_exception();
+        LogSafe(LogLevel::Error, [&](std::ostream& out) {
+            out << "OnCoroutineError failed name=" << actor->Name() << " fiber=" << id
+                << " error=" << ErrorText(failure);
+        });
     }
 }
 
@@ -130,8 +134,10 @@ void Worker::Close() {
         cell.actor->OnStop(*cell.stopping);
     } catch (...) {
         ++engine.errors;
-        LogLine(LogLevel::Error) << "OnStop failed name=" << cell.actor->Name()
-                                 << " error=" << ErrorText(std::current_exception());
+        auto failure = std::current_exception();
+        LogSafe(LogLevel::Error, [&](std::ostream& out) {
+            out << "OnStop failed name=" << cell.actor->Name() << " error=" << ErrorText(failure);
+        });
     }
     std::lock_guard lock(engine.mutex);
     engine.FailCalls(cell.actor->Id());
