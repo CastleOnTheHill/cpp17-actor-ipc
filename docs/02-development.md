@@ -37,6 +37,7 @@ flowchart TB
 | 验证、读取、回复 | [message.h](../include/actor_runtime/message.h) | `CheckPayload`、`MessagePtr`、`Read`、`Reply` |
 | 创建任务，组合等待 | [coroutine_context.h](../include/actor_runtime/coroutine_context.h)、[wait.h](../include/actor_runtime/wait.h) | `Spawn`、`Await`、`Cancel`、`WaitSpec`、`WaitResult` |
 | 让 C 调用方发送消息 | [actor_runtime_c.h](../include/actor_runtime/actor_runtime_c.h) | `ArAddress`、`ArRequest`、`ArResponse`、`ArSend`、`ArCall` |
+| 调整日志级别或接入日志系统 | [log.h](../include/actor_runtime/log.h) | `LogLevel`、`Log::SetLevel`、`Log::SetHandler`、`Log::Write` |
 
 C 头文件可直接给 C 编译器使用。系统生命周期和业务 Actor 注册仍由 C++ 宿主负责。[protocol.h](../tests/protocol.h) 演示如何让 C 和 C++ 共享类型编号、负载结构体和带 C 链接约定的函数。
 
@@ -53,6 +54,7 @@ C 头文件可直接给 C 编译器使用。系统生命周期和业务 Actor �
 | [fiber.cpp](../src/fiber.cpp) | `Launch` → `ResumeOne` → `Await` | 新建的协程何时执行，哪一次切换保存栈，何时释放。 |
 | [wait.cpp](../src/wait.cpp) | `WaitNode::Update` → `UpdateBranches` | 叶子如何完成，组合如何短路或聚合。 |
 | [transport.cpp](../src/transport.cpp)、[frame.h](../src/frame.h) | `Listen`、`Send`、`Receive`、`ValidFrame` | 套接字路径、固定帧头、接收端路由校验和退出清理。 |
+| [log.cpp](../src/log.cpp)、[log.h](../src/log.h) | `Log::Write`、`LogLine` | 所有日志的唯一下发入口；默认级别 `Warn`、默认输出 `std::cout`，回调按级别接收消息。 |
 
 ## 2. 练习沿一条调用链定位实现
 
@@ -130,6 +132,7 @@ typedef struct Temperature {
 | 极端输入 | [adversarial.cpp](../tests/adversarial.cpp) 检查深层取消、小栈、复制异常、自动命名和路径冲突。 |
 | 内存生命周期 | [asan_fiber.cpp](../tests/asan_fiber.cpp)、[asan_lifetime.cpp](../tests/asan_lifetime.cpp) 检查切栈、栈红区、缓存复用和停机释放。 |
 | 多阶段业务 | [order_fulfillment.cpp](../examples/order_fulfillment.cpp) 验证相同流程在 1 和 4 个 worker 下的业务结果和清理计数。 |
+| 日志与 DFX | [logging.cpp](../tests/logging.cpp) 检查级别过滤、默认 `std::cout`、回调替换与恢复、回调异常和并发记录。 |
 
 ### 交付前检查
 
@@ -144,6 +147,6 @@ cmake --build build-docs-cov --target coverage -j4
 
 覆盖率构建需要 Python 3、Clang 和匹配的 LLVM 工具。[coverage.py](../tools/coverage.py) 合并各测试进程的执行记录，检查运行库中有可执行映射的头文件和实现。行覆盖率、分支覆盖率任何一项低于 90% 都会失败。可从 `build-docs-cov/coverage/html/index.html` 定位遗漏的分支。
 
-维护项目时，函数和类型使用大驼峰，变量用小驼峰。函数显式参数最多 5 个，圈复杂度最多 8，C/C++ 源码注释密度低于每千行 1 条。安装 Lizard 后可运行 `cmake --build build-docs --target check_style` 检查参数和复杂度。命名、注释以及资源所有权仍需人工审查。`Spawn<T>` 的 `ActorOptions` 占一个参数，另有编译期断言限制转发参数最多 4 个。`if`、`else`、`for`、`while` 的语句体即使只有一行也必须使用花括号并单独换行，`.clang-format` 已启用 `InsertBraces` 自动补齐。
+维护项目时，函数和类型使用大驼峰，变量用小驼峰。函数显式参数最多 5 个，圈复杂度最多 8，C/C++ 源码注释密度低于每千行 1 条。安装 Lizard 后可运行 `cmake --build build-docs --target check_style` 检查参数和复杂度。命名、注释以及资源所有权仍需人工审查。`Spawn<T>` 的 `ActorOptions` 占一个参数，另有编译期断言限制转发参数最多 4 个。`if`、`else`、`for`、`while` 的语句体即使只有一行也必须使用花括号并单独换行，`.clang-format` 已启用 `InsertBraces` 自动补齐。显式忽略的返回值只保留在无法恢复的清理路径（如 `close`、`unlink`、`munmap`），并在调用处注释原因；可能影响行为的返回值必须检查或经日志上报。DFX 日志接口、级别和日志点见 [DFX 日志](07-dfx.md)。
 
 [← 逻辑视图](01-logical.md) · [返回总览](README.md) · [下一篇　进程视图 →](03-process.md)

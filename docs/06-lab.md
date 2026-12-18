@@ -187,4 +187,4 @@ ArCall Timeout
 
 若要从实验走向真实设备，下一步是把协议定义放进 C 和 C++ 共用的头文件，为采样失败和设备离线增加响应类型。跨进程时把 `sensor` 句柄替换成逻辑地址，通过 `ActorSystem::Send` 发送，设备端继续调用原消息的 `Reply`。两端如何配置及验证见[物理视图](04-physical.md)。
 
-[← 场景视图](05-scenarios.md) · [返回总览](README.md) · [仓库首页](../README.md)
+[← 场景视图](05-scenarios.md) · [返回总览](README.md) · [下一篇　DFX 日志 →](07-dfx.md)

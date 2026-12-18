@@ -12,6 +12,11 @@ namespace actor_runtime::detail {
 thread_local Fiber* currentFiber = nullptr;
 static std::atomic<FiberId> nextFiber{1};
 
+static void Unmap(void* mapping, size_t size) noexcept {
+    // Best-effort release: munmap failure cannot be recovered during destruction or throw paths.
+    (void)::munmap(mapping, size);
+}
+
 bool HasSanitizer() noexcept {
 #ifdef AR_ASAN
     return true;
@@ -27,11 +32,14 @@ Stack::Stack(Engine& engine) : engine(engine) {
     mappingSize = usable + 2 * page;
     mapping = ::mmap(nullptr, mappingSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) {
+        LogLine(LogLevel::Error) << "fiber stack mmap failed size=" << mappingSize;
         throw std::bad_alloc();
     }
     auto* bottom = static_cast<char*>(mapping) + page;
     if (::mprotect(bottom, usable, PROT_READ | PROT_WRITE) != 0) {
-        ::munmap(mapping, mappingSize);
+        LogLine(LogLevel::Error) << "fiber stack mprotect failed size=" << usable
+                                 << " errno=" << errno;
+        Unmap(mapping, mappingSize);
         throw std::bad_alloc();
     }
     context.bottom = bottom;
@@ -44,14 +52,16 @@ Stack::Stack(Engine& engine) : engine(engine) {
 }
 Stack::~Stack() {
     --engine.liveStacks;
-    ::munmap(mapping, mappingSize);
+    Unmap(mapping, mappingSize);
 }
 
 Fiber::Fiber(Cell& cell, FiberId id, Actor::CoroutineBody body, FiberId parent)
     : cell(cell), id(id), body(std::move(body)), parent(parent), stack(cell.owner.engine) {
     auto& state = stack.context.state;
     if (::getcontext(&state) != 0) {
-        throw std::system_error(errno, std::generic_category());
+        int code = errno;
+        LogLine(LogLevel::Error) << "getcontext failed errno=" << code;
+        throw std::system_error(code, std::generic_category());
     }
     state.uc_stack.ss_sp = const_cast<void*>(stack.context.bottom);
     state.uc_stack.ss_size = stack.context.size;
@@ -60,13 +70,12 @@ Fiber::Fiber(Cell& cell, FiberId id, Actor::CoroutineBody body, FiberId parent)
     ::makecontext(&state, &Fiber::Enter, 0);
 }
 
-static void Switch(Context& from, Context& to, bool finalExit = false) {
+static void Switch(Context& from, Context& to, [[maybe_unused]] bool finalExit = false) {
 #ifdef AR_ASAN
     __sanitizer_start_switch_fiber(finalExit ? nullptr : &from.fakeStack, to.bottom, to.size);
-#else
-    (void)finalExit;
 #endif
     if (::swapcontext(&from.state, &to.state) != 0) {
+        LogLine(LogLevel::Fatal) << "swapcontext failed errno=" << errno;
         std::terminate();
     }
 #ifdef AR_ASAN
@@ -83,6 +92,7 @@ void Fiber::Enter() {
     fiber.Execute();
     fiber.done = true;
     Switch(fiber.stack.context, scheduler, true);
+    LogLine(LogLevel::Fatal) << "fiber resumed after permanent exit";
     std::terminate();
 }
 
@@ -132,6 +142,7 @@ void Fiber::Wake() {
 
 void Fiber::RequestCancel() {
     cancelled = true;
+    LogLine(LogLevel::Debug) << "fiber cancelled actor=" << cell.actor->Name() << " fiber=" << id;
     if (wait && !wait->done) {
         wait->done = true;
         Wake();
@@ -182,6 +193,7 @@ FiberId Cell::Launch(Actor::CoroutineBody body, FiberId parent) {
     auto& runtime = owner.engine;
     if (runtime.liveFibers.fetch_add(1) >= runtime.config.maxFibers) {
         --runtime.liveFibers;
+        LogLine(LogLevel::Warn) << "fiber limit reached limit=" << runtime.config.maxFibers;
         throw RuntimeError(ArLimitReached);
     }
     auto id = nextFiber++;

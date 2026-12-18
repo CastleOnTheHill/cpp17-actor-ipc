@@ -6,12 +6,15 @@ WaitSpec::WaitSpec(WaitKind kind) : kind(kind) {}
 WaitSpec::WaitSpec(WaitKind kind, std::vector<WaitSpec> children)
     : kind(kind), children(std::move(children)) {
     if (this->children.empty()) {
+        detail::LogLine(LogLevel::Debug) << "invalid wait spec: empty composite";
         throw std::invalid_argument("Empty wait");
     }
     for (const auto& branch : this->children) {
         depth = std::max(depth, branch.depth + 1);
     }
     if (depth > maxDepth) {
+        detail::LogLine(LogLevel::Debug)
+            << "wait tree too deep depth=" << depth << " limit=" << maxDepth;
         throw std::length_error("Wait tree too deep");
     }
 }
@@ -51,9 +54,11 @@ void WaitResult::RethrowIfError() const {
 namespace detail {
 WaitNode::WaitNode(WaitSpec input, const Fiber& owner) : spec(std::move(input)) {
     if (spec.kind == WaitKind::Child && !owner.children.count(spec.child)) {
+        LogLine(LogLevel::Debug) << "wait on unknown child=" << spec.child;
         throw std::invalid_argument("Unknown child");
     }
     if (spec.depth > 1 && spec.children.empty()) {
+        LogLine(LogLevel::Debug) << "invalid wait spec: empty composite";
         throw std::invalid_argument("Empty composite wait");
     }
     auto inputs = std::move(spec.children);

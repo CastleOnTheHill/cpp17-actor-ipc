@@ -12,12 +12,14 @@ Cell& Engine::Resolve(const Destination& target) {
     if (!id) {
         auto it = names.find(target.address.name);
         if (it == names.end()) {
+            LogLine(LogLevel::Debug) << "actor not found name=" << target.address.name;
             throw RuntimeError(ArActorNotFound);
         }
         id = it->second;
     }
     auto cell = Lookup(id);
     if (!cell) {
+        LogLine(LogLevel::Debug) << "actor stopped id=" << id << " name=" << target.address.name;
         throw RuntimeError(ArActorStopped);
     }
     return *cell;
@@ -25,6 +27,8 @@ Cell& Engine::Resolve(const Destination& target) {
 
 void Engine::CheckPayloadSize(size_t size) const {
     if (size > config.maxMessageSize) {
+        LogLine(LogLevel::Warn) << "message too large size=" << size
+                                << " limit=" << config.maxMessageSize;
         throw RuntimeError(ArTooLarge);
     }
 }
@@ -33,6 +37,9 @@ MessageId Engine::Send(const Destination& target, ArRequest request, MessageId c
                        ActorId sender) {
     Packet packet{request.typeId, nextMessage++, correlation, {config.name, epoch, sender},
                   request.data,   request.size};
+    LogLine(LogLevel::Debug) << "send id=" << packet.id << " type=" << packet.type
+                             << " size=" << packet.size << " target=" << target.address.system
+                             << "/" << target.address.name;
     RoutePacket(target, packet);
     return packet.id;
 }
@@ -40,6 +47,7 @@ MessageId Engine::Send(const Destination& target, ArRequest request, MessageId c
 void Engine::RoutePacket(const Destination& target, const Packet& packet) {
     CheckPayloadSize(packet.size);
     if (!target.instance && !ValidName(target.address.name)) {
+        LogLine(LogLevel::Debug) << "invalid target actor name=" << target.address.name;
         throw RuntimeError(ArInvalidArgument);
     }
     auto& name = target.address.system;
@@ -48,6 +56,7 @@ void Engine::RoutePacket(const Destination& target, const Packet& packet) {
         return;
     }
     if (!config.enableIpc || !ValidName(name)) {
+        LogLine(LogLevel::Debug) << "target system unreachable system=" << name;
         throw RuntimeError(ArSystemNotFound);
     }
     std::lock_guard lock(mutex);
@@ -57,6 +66,8 @@ void Engine::RoutePacket(const Destination& target, const Packet& packet) {
 
 void Engine::Deliver(const Destination& target, const Packet& packet) {
     if (target.epoch && target.epoch != epoch) {
+        LogLine(LogLevel::Warn) << "stale target epoch dropped id=" << packet.id
+                                << " name=" << target.address.name;
         throw RuntimeError(ArActorStopped);
     }
     auto message = std::make_shared<Message>();
@@ -76,12 +87,16 @@ void Engine::Deliver(const Destination& target, const Packet& packet) {
     }
     auto& cell = Resolve(target);
     if (cell.mailbox.size() >= config.maxMailboxSize) {
+        LogLine(LogLevel::Warn) << "mailbox full name=" << cell.actor->Name()
+                                << " limit=" << config.maxMailboxSize;
         throw RuntimeError(ArMailboxFull);
     }
     cell.mailbox.push_back(std::move(message));
     BindCaller(packet, cell.actor->Id());
     cell.lastMessage = Clock::now();
     cell.owner.changed.notify_one();
+    LogLine(LogLevel::Debug) << "deliver id=" << packet.id << " type=" << packet.type
+                             << " name=" << cell.actor->Name();
 }
 
 void Engine::BindCaller(const Packet& packet, ActorId actor) {
@@ -101,6 +116,8 @@ void Engine::FailCalls(ActorId actor) {
         if (pending.localTarget == actor && !pending.response && now < pending.deadline) {
             pending.stopped = true;
             pending.changed.notify_one();
+            LogLine(LogLevel::Debug)
+                << "call interrupted target actor=" << actor << " correlation=" << entry.first;
         }
     }
 }
@@ -110,10 +127,13 @@ void Engine::ReplyToCaller(MessagePtr message) {
     if (it == calls.end() || it->second->stopped || it->second->response ||
         Clock::now() >= it->second->deadline) {
         ++dropped;
+        LogLine(LogLevel::Warn) << "reply dropped correlation=" << message->CorrelationId();
         return;
     }
     it->second->response = std::move(message);
     it->second->changed.notify_one();
+    LogLine(LogLevel::Debug) << "reply accepted correlation="
+                             << it->second->response->CorrelationId();
 }
 
 MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time deadline) {
@@ -125,6 +145,8 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
         std::lock_guard lock(mutex);
         RequireRunning();
         if (calls.size() >= config.maxPendingCalls) {
+            LogLine(LogLevel::Warn)
+                << "pending call limit reached limit=" << config.maxPendingCalls;
             throw RuntimeError(ArLimitReached);
         }
         calls.emplace(packet.id, &pending);
@@ -144,8 +166,12 @@ MessagePtr Engine::Call(const ActorAddress& target, ArRequest request, Time dead
         throw;
     }
     if (!pending.response) {
+        LogLine(LogLevel::Debug) << "call failed correlation=" << packet.id
+                                 << " stopped=" << pending.stopped;
         throw RuntimeError(pending.stopped ? ArActorStopped : ArTimeout);
     }
+    LogLine(LogLevel::Debug) << "call completed correlation=" << packet.id
+                             << " type=" << pending.response->Type();
     return std::move(pending.response);
 }
 }
@@ -214,9 +240,11 @@ MessageId Message::Reply(TypeId typeId) const {
 MessageId Message::ReplyBytes(TypeId typeId, const void* data, size_t size) const {
     auto engine = Acquire();
     if (!CanReply()) {
+        LogLine(LogLevel::Debug) << "reply without sender id=" << id;
         throw RuntimeError(ArInvalidArgument);
     }
     if (localEpoch != engine->epoch) {
+        LogLine(LogLevel::Debug) << "reply from stale epoch id=" << id;
         throw RuntimeError(ArActorStopped);
     }
     return engine->Send({{source.system, {}}, source.actor, source.epoch}, {typeId, data, size}, id,

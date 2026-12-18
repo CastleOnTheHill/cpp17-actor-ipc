@@ -11,6 +11,18 @@
 
 namespace actor_runtime::detail {
 namespace {
+void CloseQuietly(int fd) noexcept {
+    // Cleanup close: the original failure is already reported and close errors are not actionable.
+    (void)::close(fd);
+}
+
+void SetBuffer(int fd, int option, const char* name, int value) noexcept {
+    if (::setsockopt(fd, SOL_SOCKET, option, &value, sizeof(value)) != 0) {
+        int code = errno;
+        LogLine(LogLevel::Warn) << "ipc setsockopt failed option=" << name << " errno=" << code;
+    }
+}
+
 std::string Directory() {
     return "/tmp/actor17-" + std::to_string(::geteuid());
 }
@@ -22,6 +34,7 @@ sockaddr_un Address(const std::string& path) {
     sockaddr_un value{};
     value.sun_family = AF_UNIX;
     if (path.size() >= sizeof(value.sun_path)) {
+        LogLine(LogLevel::Debug) << "ipc path too long bytes=" << path.size();
         throw RuntimeError(ArInvalidArgument);
     }
     std::memcpy(value.sun_path, path.c_str(), path.size() + 1);
@@ -30,10 +43,12 @@ sockaddr_un Address(const std::string& path) {
 
 void CheckDirectory() {
     auto dir = Directory();
-    ::mkdir(dir.c_str(), 0700);
+    // An existing directory is expected after the first process; lstat below validates the result.
+    (void)::mkdir(dir.c_str(), 0700);
     struct stat info{};
     if (::lstat(dir.c_str(), &info) || !S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() ||
         (info.st_mode & 077) != 0) {
+        LogLine(LogLevel::Error) << "ipc directory invalid path=" << dir;
         throw RuntimeError(ArIpcError);
     }
 }
@@ -51,6 +66,8 @@ int OpenLock(const std::string& path, bool& created) {
         fd = ::open(path.c_str(), flags);
     }
     if (fd < 0) {
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc lock open failed path=" << path << " errno=" << code;
         throw RuntimeError(ArIpcError);
     }
     return fd;
@@ -61,11 +78,13 @@ int Claim(const std::string& lockPath, bool& created) {
     int fd = OpenLock(lockPath, created);
     struct stat opened{};
     if (::fstat(fd, &opened) || !S_ISREG(opened.st_mode) || opened.st_size) {
-        ::close(fd);
+        CloseQuietly(fd);
+        LogLine(LogLevel::Warn) << "ipc lock file invalid path=" << lockPath;
         throw RuntimeError(ArIpcError);
     }
     if (::flock(fd, LOCK_EX | LOCK_NB) || !SameFile(lockPath, opened)) {
-        ::close(fd);
+        CloseQuietly(fd);
+        LogLine(LogLevel::Warn) << "ipc lock busy path=" << lockPath;
         throw RuntimeError(ArNameInUse);
     }
     return fd;
@@ -77,18 +96,24 @@ void RemoveStaleSocket(int fd, const std::string& path, const sockaddr_un& addr)
         if (errno == ENOENT) {
             return;
         }
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc socket lstat failed path=" << path << " errno=" << code;
         throw RuntimeError(ArIpcError);
     }
     if (!S_ISSOCK(node.st_mode)) {
+        LogLine(LogLevel::Warn) << "ipc path exists and is not a socket path=" << path;
         throw RuntimeError(ArIpcError);
     }
     if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 ||
         errno != ECONNREFUSED) {
+        LogLine(LogLevel::Warn) << "ipc socket already in use path=" << path;
         throw RuntimeError(ArNameInUse);
     }
     if (!SameFile(path, node) || ::unlink(path.c_str())) {
+        LogLine(LogLevel::Error) << "ipc stale socket cleanup failed path=" << path;
         throw RuntimeError(ArIpcError);
     }
+    LogLine(LogLevel::Info) << "ipc stale socket removed path=" << path;
 }
 
 bool ValidRoute(const Header& header) {
@@ -126,9 +151,13 @@ void Transport::Close() {
     }
     if (socketFd >= 0) {
         if (boundSocket.st_ino && SameFile(path, boundSocket)) {
-            ::unlink(path.c_str());
+            if (::unlink(path.c_str()) != 0) {
+                int code = errno;
+                LogLine(LogLevel::Warn)
+                    << "ipc socket cleanup failed path=" << path << " errno=" << code;
+            }
         }
-        ::close(std::exchange(socketFd, -1));
+        CloseQuietly(std::exchange(socketFd, -1));
     }
     ReleaseLock();
 }
@@ -139,9 +168,10 @@ void Transport::ReleaseLock() {
     }
     struct stat lock{};
     if (createdLock && !::fstat(lockFd, &lock) && SameFile(lockPath, lock)) {
-        ::unlink(lockPath.c_str());
+        // Best-effort removal; an unused empty lock file is safe to reuse.
+        (void)::unlink(lockPath.c_str());
     }
-    ::close(std::exchange(lockFd, -1));
+    CloseQuietly(std::exchange(lockFd, -1));
 }
 
 void Transport::Listen() {
@@ -151,22 +181,31 @@ void Transport::Listen() {
     lockFd = Claim(lockPath, createdLock);
     socketFd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
     if (socketFd < 0) {
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc socket create failed errno=" << code;
         throw RuntimeError(ArIpcError);
     }
     if (::fcntl(socketFd, F_SETFD, FD_CLOEXEC)) {
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc fcntl failed errno=" << code;
         throw RuntimeError(ArIpcError);
     }
     RemoveStaleSocket(socketFd, path, addr);
     int capacity = static_cast<int>(engine.config.maxMessageSize + sizeof(Header) + 1024);
-    ::setsockopt(socketFd, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity));
+    SetBuffer(socketFd, SO_SNDBUF, "SO_SNDBUF", capacity);
     int receiveCapacity = 128 * 1024;
-    ::setsockopt(socketFd, SOL_SOCKET, SO_RCVBUF, &receiveCapacity, sizeof(receiveCapacity));
+    SetBuffer(socketFd, SO_RCVBUF, "SO_RCVBUF", receiveCapacity);
     if (::bind(socketFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) {
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc bind failed path=" << path << " errno=" << code;
         throw RuntimeError(ArIpcError);
     }
     if (::lstat(path.c_str(), &boundSocket)) {
+        int code = errno;
+        LogLine(LogLevel::Error) << "ipc socket lstat failed path=" << path << " errno=" << code;
         throw RuntimeError(ArIpcError);
     }
+    LogLine(LogLevel::Info) << "ipc listening system=" << engine.config.name << " path=" << path;
     std::vector<uint8_t> storage(sizeof(Header) + engine.config.maxMessageSize + 1);
     thread = std::thread([this, buffer = std::move(storage)]() mutable {
         pollfd descriptor{socketFd, POLLIN, 0};
@@ -204,9 +243,14 @@ void Transport::Send(const Destination& target, const Packet& packet) {
     outgoing.msg_iov = parts;
     outgoing.msg_iovlen = 2;
     if (::sendmsg(socketFd, &outgoing, MSG_DONTWAIT) < 0) {
-        if (errno == ENOENT || errno == ECONNREFUSED) {
+        int code = errno;
+        if (code == ENOENT || code == ECONNREFUSED) {
+            LogLine(LogLevel::Warn)
+                << "ipc target unreachable system=" << target.address.system << " errno=" << code;
             throw RuntimeError(ArSystemNotFound);
         }
+        LogLine(LogLevel::Error) << "ipc send failed system=" << target.address.system
+                                 << " errno=" << code;
         throw RuntimeError(ArIpcError);
     }
 }
@@ -216,16 +260,25 @@ void Transport::Receive(std::vector<uint8_t>& buffer) {
     socklen_t length = sizeof(from);
     auto count = ::recvfrom(socketFd, buffer.data(), buffer.size(), MSG_DONTWAIT,
                             reinterpret_cast<sockaddr*>(&from), &length);
+    if (count < 0) {
+        int code = errno;
+        LogLine(LogLevel::Warn) << "ipc recvfrom failed errno=" << code;
+        throw RuntimeError(ArIpcError);
+    }
     if (count < static_cast<ssize_t>(sizeof(Header))) {
+        LogLine(LogLevel::Warn) << "ipc datagram too short bytes=" << count;
         throw RuntimeError(ArIpcError);
     }
     Header header{};
     std::memcpy(&header, buffer.data(), sizeof(header));
     if (!ValidFrame(header, static_cast<size_t>(count), engine.config.maxMessageSize)) {
+        LogLine(LogLevel::Warn) << "ipc frame invalid bytes=" << count << " magic=" << header.magic
+                                << " type=" << header.type;
         throw RuntimeError(ArIpcError);
     }
     from.sun_path[sizeof(from.sun_path) - 1] = 0;
     if (Path(header.source) != from.sun_path) {
+        LogLine(LogLevel::Warn) << "ipc source path mismatch source=" << header.source;
         throw RuntimeError(ArIpcError);
     }
     Destination target{{{}, header.target}, header.receiver, header.receiverEpoch};
