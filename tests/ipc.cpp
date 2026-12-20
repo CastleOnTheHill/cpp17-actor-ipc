@@ -86,7 +86,7 @@ private:
             break;
         }
     }
-    std::string other;
+    std::string other{};
     std::atomic<bool>& quit;
     int received = 0;
 };

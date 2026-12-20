@@ -21,14 +21,14 @@ public:
     ArStatus Status() const noexcept;
 
 private:
-    ArStatus status;
+    ArStatus status{};
 };
 
 namespace detail {
 struct Engine;
 struct PayloadPool;
 struct Route {
-    std::string system;
+    std::string system{};
     uint64_t epoch = 0;
     ActorId actor = 0;
 };
@@ -78,10 +78,10 @@ private:
     TypeId type{};
     MessageId id{};
     MessageId correlation{};
-    detail::Route source;
+    detail::Route source{};
     uint64_t localEpoch{};
-    std::weak_ptr<detail::PayloadPool> pool;
-    std::vector<uint8_t> bytes;
+    std::weak_ptr<detail::PayloadPool> pool{};
+    std::vector<uint8_t> bytes{};
 };
 using MessagePtr = std::shared_ptr<const Message>;
 }

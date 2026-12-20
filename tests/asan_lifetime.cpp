@@ -24,7 +24,7 @@ public:
 
 private:
     State& state;
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data{};
 };
 
 class Suspended final : public Actor {
@@ -46,7 +46,7 @@ private:
             return {};
         });
     }
-    std::shared_ptr<State> state;
+    std::shared_ptr<State> state{};
 };
 
 static void StopSuspended() {

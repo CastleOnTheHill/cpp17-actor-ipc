@@ -33,7 +33,7 @@ private:
             break;
         }
     }
-    std::shared_ptr<std::promise<MessagePtr>> captured;
+    std::shared_ptr<std::promise<MessagePtr>> captured{};
 };
 
 class Broken final : public Actor {

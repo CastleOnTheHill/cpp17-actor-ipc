@@ -10,8 +10,8 @@
 namespace actor_runtime {
 namespace {
 struct LogSink {
-    std::recursive_mutex mutex;
-    std::shared_ptr<LogHandler> handler;
+    std::recursive_mutex mutex{};
+    std::shared_ptr<LogHandler> handler{};
 };
 
 LogSink& Sink() {

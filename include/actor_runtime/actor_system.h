@@ -6,20 +6,20 @@
 
 namespace actor_runtime {
 struct ActorOptions {
-    std::string name;
+    std::string name{};
     std::chrono::milliseconds idleTimeout{0};
 };
 
 struct RuntimeStats {
-    size_t workerCount;
-    size_t liveActors;
-    size_t liveFibers;
-    size_t liveStacks;
-    size_t fiberSwitches;
-    size_t pendingCalls;
-    size_t droppedMessages;
-    size_t callbackErrors;
-    bool asanFiberHooks;
+    size_t workerCount{};
+    size_t liveActors{};
+    size_t liveFibers{};
+    size_t liveStacks{};
+    size_t fiberSwitches{};
+    size_t pendingCalls{};
+    size_t droppedMessages{};
+    size_t callbackErrors{};
+    bool asanFiberHooks{};
 };
 
 class ActorSystem final {
@@ -27,7 +27,7 @@ public:
     struct Config {
         size_t workerCount = 2;
         size_t fiberStackSize = 256U * 1024U;
-        std::string name;
+        std::string name{};
         bool enableIpc = false;
         size_t maxMessageSize = 4096;
         size_t maxMailboxSize = 256;

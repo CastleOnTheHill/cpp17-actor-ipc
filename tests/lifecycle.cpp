@@ -90,7 +90,7 @@ private:
         }
         ++events->received;
     }
-    std::shared_ptr<Events> events;
+    std::shared_ptr<Events> events{};
 };
 
 static void InvalidConfig() {

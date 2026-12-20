@@ -43,8 +43,8 @@ private:
     friend struct detail::Engine;
     friend struct detail::Cell;
     friend struct detail::Worker;
-    ActorRef self;
-    ActorAddress address;
-    uint64_t generation;
+    ActorRef self{};
+    ActorAddress address{};
+    uint64_t generation{};
 };
 }

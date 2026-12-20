@@ -56,9 +56,9 @@ public:
     }
 
 private:
-    LogLevel level;
-    bool enabled;
-    std::unique_ptr<std::ostringstream> stream;
+    LogLevel level{};
+    bool enabled{};
+    std::unique_ptr<std::ostringstream> stream{};
 };
 
 template <class Builder> void LogSafe(LogLevel level, Builder&& build) noexcept {

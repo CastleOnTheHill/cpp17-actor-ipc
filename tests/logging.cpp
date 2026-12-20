@@ -55,8 +55,8 @@ void operator delete[](void* memory, std::size_t) noexcept {
 
 namespace {
 struct Record {
-    LogLevel level;
-    std::string message;
+    LogLevel level{};
+    std::string message{};
 };
 
 class Collector {
@@ -82,8 +82,8 @@ public:
     }
 
 private:
-    std::mutex mutex;
-    std::vector<Record> records;
+    std::mutex mutex{};
+    std::vector<Record> records{};
 };
 
 struct LogReset {
@@ -99,8 +99,8 @@ struct CoutCapture {
     ~CoutCapture() {
         std::cout.rdbuf(original);
     }
-    std::ostringstream output;
-    std::streambuf* original;
+    std::ostringstream output{};
+    std::streambuf* original{};
 };
 
 class LoggerProbe final : public Actor {
@@ -305,8 +305,8 @@ private:
             throw InjectedFailure();
         }
     }
-    Mode mode;
-    std::shared_ptr<FaultState> state;
+    Mode mode{};
+    std::shared_ptr<FaultState> state{};
 };
 
 struct InjectionReset {

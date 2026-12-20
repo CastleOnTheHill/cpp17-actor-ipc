@@ -15,11 +15,11 @@ enum class Scenario { Sale, OutOfStock, PaymentTimeout, CustomerCancel };
 enum class Action : uint32_t { Answer, Ignore, Cancel };
 enum : TypeId { Begin = 200, Query, Response, CancelOrder };
 struct Request {
-    int32_t value;
-    uint32_t action;
+    int32_t value{};
+    uint32_t action{};
 };
 struct Answer {
-    int32_t value;
+    int32_t value{};
 };
 
 struct Counters {
@@ -66,8 +66,8 @@ class Services final : public Actor {
 };
 
 struct Session {
-    Counters counts;
-    std::promise<Scenario> done;
+    Counters counts{};
+    std::promise<Scenario> done{};
 };
 
 class Order final : public Actor {
@@ -76,9 +76,9 @@ public:
         : service(service), scenario(scenario), session(std::move(session)) {}
 
 private:
-    ActorRef service;
-    Scenario scenario;
-    std::shared_ptr<Session> session;
+    ActorRef service{};
+    Scenario scenario{};
+    std::shared_ptr<Session> session{};
 
     int Ask(Context& context, Request query) {
         Reservation resource(session->counts);

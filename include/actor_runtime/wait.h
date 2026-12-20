@@ -11,7 +11,7 @@ struct WaitNode;
 }
 enum class WaitKind { Message, Child, Timer, Any, All, AllSettled };
 struct MessageKey {
-    TypeId typeId;
+    TypeId typeId{};
     MessageId correlationId = noCorrelation;
 };
 class WaitSpec {
@@ -29,12 +29,12 @@ private:
     friend struct detail::WaitNode;
     explicit WaitSpec(WaitKind kind);
     WaitSpec(WaitKind kind, std::vector<WaitSpec> children);
-    WaitKind kind;
+    WaitKind kind{};
     size_t depth = 1;
     MessageKey key{};
     FiberId child = 0;
     std::chrono::steady_clock::time_point deadline{};
-    std::vector<WaitSpec> children;
+    std::vector<WaitSpec> children{};
 };
 
 enum class WakeReason { Message, ChildCompleted, Timeout, Cancelled, Error, Settled };
@@ -42,9 +42,9 @@ enum class WakeReason { Message, ChildCompleted, Timeout, Cancelled, Error, Sett
 struct WaitResult {
     WakeReason reason = WakeReason::Error;
     size_t branchIndex = 0;
-    std::any value;
-    std::vector<WaitResult> children;
-    std::exception_ptr error;
+    std::any value{};
+    std::vector<WaitResult> children{};
+    std::exception_ptr error{};
     template <class T> const T& As() const& {
         return std::any_cast<const T&>(value);
     }
