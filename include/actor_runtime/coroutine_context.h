@@ -13,6 +13,7 @@ public:
 class CoroutineContext final {
 public:
     CoroutineContext(const CoroutineContext&) = delete;
+
     CoroutineContext& operator=(const CoroutineContext&) = delete;
     WaitResult Await(WaitSpec spec);
     FiberId Spawn(Actor::CoroutineBody body,

@@ -13,6 +13,7 @@ static ActorSystem::Config IpcConfig(std::string name) {
     config.enableIpc = true;
     return config;
 }
+
 static ArStatus Call(ArAddress target, TypeId type) {
     ArResponse response{};
     return ArCall(target, {type, nullptr, 0}, &response, 2000);
@@ -37,6 +38,7 @@ private:
             return {};
         });
     }
+
     void EchoRequest(MessagePtr message) {
         Sample sample{};
         Check(message->Read(sample));
@@ -52,6 +54,7 @@ private:
             return {};
         });
     }
+
     void OnMessage(MessagePtr message) override {
         switch (message->Type()) {
         case Echo:

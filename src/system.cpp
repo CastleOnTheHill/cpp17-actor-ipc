@@ -30,6 +30,7 @@ static bool InvalidSystemName(const Config& config) {
     }
     return !ValidName(config.name);
 }
+
 static void Validate(const Config& config) {
     if (InvalidSystemName(config)) {
         LogLine(LogLevel::Debug) << "invalid system name name=" << config.name;
@@ -210,9 +211,11 @@ ActorSystem& ActorSystem::Shell() {
     static ActorSystem system;
     return system;
 }
+
 ActorSystem& ActorSystem::Start() {
     return Start(Config{});
 }
+
 ActorSystem& ActorSystem::Start(Config config) {
     if (workerThread) {
         throw std::logic_error("Start inside worker");
@@ -256,6 +259,7 @@ void ActorSystem::Stop() {
 bool ActorSystem::IsRunning() {
     return !!std::atomic_load(&running);
 }
+
 ActorSystem& ActorSystem::Instance() {
     if (!IsRunning()) {
         throw std::logic_error("Not running");
@@ -266,6 +270,7 @@ ActorSystem& ActorSystem::Instance() {
 std::string ActorSystem::Name() const {
     return Acquire()->config.name;
 }
+
 RuntimeStats ActorSystem::Stats() const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);
@@ -278,9 +283,11 @@ RuntimeStats ActorSystem::Stats() const {
 ActorRef ActorSystem::RegisterActor(std::unique_ptr<Actor> actor, ActorOptions options) {
     return Acquire()->Register(std::move(actor), std::move(options));
 }
+
 ActorRef ActorSystem::Ref(ActorId id) const noexcept {
     return ActorRef(id);
 }
+
 std::optional<ActorRef> ActorSystem::Find(std::string_view name) const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);
@@ -294,44 +301,56 @@ std::optional<ActorRef> ActorSystem::Find(std::string_view name) const {
 bool ActorSystem::StopActor(ActorRef ref) {
     return Acquire()->Configure(ref, {});
 }
+
 bool ActorSystem::SetIdleTimeout(ActorRef ref, Duration timeout) {
     return Acquire()->Configure(ref, timeout);
 }
 
 Actor::Actor() : generation(Acquire()->epoch) {}
+
 Actor::Actor(ActorSystem&) : Actor() {}
+
 ActorId Actor::Id() const noexcept {
     return self.Id();
 }
+
 ActorRef Actor::Self() const noexcept {
     return self;
 }
+
 const std::string& Actor::Name() const noexcept {
     return address.name;
 }
+
 ActorAddress Actor::Address() const {
     return address;
 }
+
 FiberId Actor::Start(CoroutineBody body) {
     if (!currentCell || currentCell->actor.get() != this || currentCell->closing) {
         throw std::logic_error("Outside active actor");
     }
     return currentCell->Launch(std::move(body));
 }
+
 void Actor::SetIdleTimeout(Duration timeout) {
     ActorSystem::Instance().SetIdleTimeout(self, timeout);
 }
+
 void Actor::StopSelf() {
     ActorSystem::Instance().StopActor(self);
 }
 
 ActorRef::ActorRef(ActorId id) : id(id) {}
+
 ActorId ActorRef::Id() const noexcept {
     return id;
 }
+
 ActorRef::operator bool() const noexcept {
     return id != 0;
 }
+
 bool ActorRef::IsAlive() const {
     auto engine = std::atomic_load(&running);
     if (!engine) {
@@ -340,6 +359,7 @@ bool ActorRef::IsAlive() const {
     std::lock_guard lock(engine->mutex);
     return engine->Lookup(id);
 }
+
 ActorAddress ActorRef::Address() const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);

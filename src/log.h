@@ -18,6 +18,7 @@ public:
             enabled = false;
         }
     }
+
     ~LogLine() noexcept {
         if (!enabled) {
             return;
@@ -27,8 +28,11 @@ public:
         } catch (...) {
         }
     }
+
     LogLine(const LogLine&) = delete;
+
     LogLine& operator=(const LogLine&) = delete;
+
     LogLine& operator<<(std::string_view value) {
         if (enabled) {
             try {
@@ -39,6 +43,7 @@ public:
         }
         return *this;
     }
+
     template <class T> LogLine& operator<<(const T& value) {
         if (enabled) {
             try {

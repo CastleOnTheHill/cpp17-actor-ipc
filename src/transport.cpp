@@ -26,6 +26,7 @@ void SetBuffer(int fd, int option, const char* name, int value) noexcept {
 std::string Directory() {
     return "/tmp/actor17-" + std::to_string(::geteuid());
 }
+
 std::string Path(const std::string& name) {
     return Directory() + "/" + name + ".sock";
 }
@@ -52,6 +53,7 @@ void CheckDirectory() {
         throw RuntimeError(ArIpcError);
     }
 }
+
 bool SameFile(const std::string& path, const struct stat& expected) {
     struct stat actual{};
     return !::lstat(path.c_str(), &actual) && actual.st_dev == expected.st_dev &&
@@ -141,9 +143,11 @@ bool ValidFrame(const Header& header, size_t length, size_t maximum) {
 }
 
 Transport::Transport(Engine& engine) : engine(engine) {}
+
 Transport::~Transport() {
     Close();
 }
+
 void Transport::Close() {
     closed = true;
     if (thread.joinable()) {

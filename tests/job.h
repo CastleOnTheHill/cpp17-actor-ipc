@@ -16,6 +16,7 @@ private:
             return {};
         });
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr error) override {
         done->set_exception(error);
     }

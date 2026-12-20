@@ -16,9 +16,11 @@ struct Events {
 class Recorder final : public Actor {
 public:
     explicit Recorder(std::shared_ptr<Events> events) : events(std::move(events)) {}
+
     ~Recorder() override {
         ++events->released;
     }
+
     void Outside() {
         Start({});
     }
@@ -29,19 +31,23 @@ private:
         Check(Address().system == ActorSystem::Instance().Name());
         ++events->starts;
     }
+
     void OnStop(StopReason reason) override {
         events->reason = reason;
         ++events->stops;
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr) override {
         ++events->errors;
     }
+
     void CheckWorker() {
         Throws<std::logic_error>([] { ActorSystem::Stop(); });
         Throws<std::logic_error>([] { ActorSystem::Start(); });
         Throws<std::invalid_argument>([&] { Start({}); });
         Check(ArCall({}, {}, nullptr, 1) == ArWouldDeadlock);
     }
+
     void Hold() {
         Start([this](CoroutineContext& context) -> std::any {
             events->busy = true;
@@ -54,6 +60,7 @@ private:
             return {};
         });
     }
+
     void OnMessage(MessagePtr message) override {
         switch (message->Type()) {
         case 2:

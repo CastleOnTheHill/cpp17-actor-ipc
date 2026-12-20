@@ -31,6 +31,7 @@ struct Reservation {
     explicit Reservation(Counters& counts) : counts(counts) {
         ++counts.opened;
     }
+
     ~Reservation() {
         ++counts.closed;
     }
@@ -202,6 +203,7 @@ private:
             return {};
         });
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr error) override {
         session->done.set_exception(error);
     }

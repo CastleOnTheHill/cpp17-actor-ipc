@@ -26,12 +26,15 @@ std::atomic<LogLevel> threshold{LogLevel::Warn};
 void Log::SetLevel(LogLevel level) noexcept {
     threshold.store(level, std::memory_order_relaxed);
 }
+
 LogLevel Log::GetLevel() noexcept {
     return threshold.load(std::memory_order_relaxed);
 }
+
 bool Log::IsEnabled(LogLevel level) noexcept {
     return static_cast<int>(level) >= static_cast<int>(GetLevel());
 }
+
 void Log::SetHandler(LogHandler handler) {
     std::shared_ptr<LogHandler> next;
     if (handler) {
@@ -41,11 +44,13 @@ void Log::SetHandler(LogHandler handler) {
     std::lock_guard<std::recursive_mutex> lock(sink.mutex);
     sink.handler = std::move(next);
 }
+
 const char* Log::LevelName(LogLevel level) noexcept {
     static const char* const names[] = {"DEBUG", "INFO", "WARN", "ERROR", "FATAL"};
     auto index = static_cast<size_t>(level);
     return index < std::size(names) ? names[index] : "UNKNOWN";
 }
+
 void Log::Write(LogLevel level, std::string_view message) noexcept {
     if (!IsEnabled(level)) {
         return;

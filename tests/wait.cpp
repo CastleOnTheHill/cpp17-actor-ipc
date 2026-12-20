@@ -8,9 +8,11 @@ static std::any Park(Context& context) {
     context.ThrowIfCancelled();
     return 4;
 }
+
 static std::any Fail(Context&) {
     throw std::domain_error("failed child");
 }
+
 static std::any Contract(Context& context) {
     Throws<std::invalid_argument>([] { Wait::Any({}); });
     Check(Wait::Child(1).Kind() == WaitKind::Child);
@@ -33,6 +35,7 @@ static std::any Contract(Context& context) {
     Throws<std::bad_any_cast>([&] { settled.As<int>(); });
     return {};
 }
+
 static std::any Nested(Context& context) {
     auto first = context.Spawn([](Context& child) {
         child.Self().Send(81);
@@ -53,6 +56,7 @@ static std::any Nested(Context& context) {
     Check(win.branchIndex == 0);
     return {};
 }
+
 static std::any Cooperate(Context& context) {
     auto child = context.Spawn([&context](Context& other) {
         Throws<std::logic_error>([&] { context.Cancel(1); });
@@ -68,6 +72,7 @@ static std::any Cooperate(Context& context) {
     Check(context.Await(Wait::Child(child)).As<int>() == 5);
     return {};
 }
+
 static void Detached() {
     auto detached = std::make_shared<std::atomic<int>>(0);
     TestJob([detached](Context& context) -> std::any {

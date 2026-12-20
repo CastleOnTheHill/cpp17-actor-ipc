@@ -65,10 +65,12 @@ public:
         std::lock_guard lock(mutex);
         records.push_back({level, std::string(message)});
     }
+
     size_t Count() {
         std::lock_guard lock(mutex);
         return records.size();
     }
+
     bool Has(LogLevel level, std::string_view prefix) {
         std::lock_guard lock(mutex);
         for (const auto& record : records) {
@@ -93,6 +95,7 @@ struct LogReset {
 
 struct CoutCapture {
     CoutCapture() : original(std::cout.rdbuf(output.rdbuf())) {}
+
     ~CoutCapture() {
         std::cout.rdbuf(original);
     }
@@ -288,12 +291,14 @@ private:
             throw InjectedFailure();
         }
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr) override {
         ++state->hookCalls;
         if (mode == Mode::Hook) {
             throw InjectedFailure();
         }
     }
+
     void OnStop(StopReason) override {
         ++state->stopCalls;
         if (mode == Mode::Stop) {

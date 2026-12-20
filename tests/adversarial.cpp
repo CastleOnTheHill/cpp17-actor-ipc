@@ -197,6 +197,7 @@ struct Value {
         static const Value fallback{-1};
         return std::addressof(fallback);
     }
+
     Value* operator&() {
         static Value fallback{-1};
         return std::addressof(fallback);
@@ -228,7 +229,9 @@ static void RealAddress() {
 
 struct CopyFailure {
     explicit CopyFailure(std::shared_ptr<int> attempts) : attempts(std::move(attempts)) {}
+
     CopyFailure(CopyFailure&&) noexcept = default;
+
     CopyFailure(const CopyFailure& other) {
         ++*other.attempts;
         throw std::domain_error("copy failed");

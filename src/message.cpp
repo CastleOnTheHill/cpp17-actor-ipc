@@ -180,6 +180,7 @@ namespace actor_runtime {
 using namespace detail;
 RuntimeError::RuntimeError(ArStatus status)
     : std::runtime_error(ArStrError(status)), status(status) {}
+
 ArStatus RuntimeError::Status() const noexcept {
     return status;
 }
@@ -187,13 +188,16 @@ ArStatus RuntimeError::Status() const noexcept {
 MessageId ActorSystem::Send(const ActorAddress& target, TypeId typeId) const {
     return SendBytes(target, typeId, nullptr, 0, 0);
 }
+
 MessageId ActorSystem::SendBytes(const ActorAddress& target, TypeId typeId, const void* data,
                                  size_t size, MessageId correlation) const {
     return Acquire()->Send({target}, {typeId, data, size}, correlation, SenderId());
 }
+
 MessageId ActorRef::Send(TypeId typeId) const {
     return SendBytes(typeId, nullptr, 0, 0);
 }
+
 MessageId ActorRef::SendBytes(TypeId typeId, const void* data, size_t size,
                               MessageId correlation) const {
     if (!id || id == anonymousId) {
@@ -207,36 +211,47 @@ Message::~Message() {
         owner->Release(std::move(bytes));
     }
 }
+
 TypeId Message::Type() const noexcept {
     return type;
 }
+
 MessageId Message::Id() const noexcept {
     return id;
 }
+
 MessageId Message::CorrelationId() const noexcept {
     return correlation;
 }
+
 ActorId Message::Sender() const noexcept {
     return IsRemote() ? 0 : source.actor;
 }
+
 const std::string& Message::SenderSystem() const noexcept {
     return source.system;
 }
+
 bool Message::IsRemote() const noexcept {
     return source.epoch != localEpoch;
 }
+
 bool Message::CanReply() const noexcept {
     return source.actor != 0;
 }
+
 const void* Message::Data() const noexcept {
     return bytes.data();
 }
+
 size_t Message::Size() const noexcept {
     return bytes.size();
 }
+
 MessageId Message::Reply(TypeId typeId) const {
     return ReplyBytes(typeId, nullptr, 0);
 }
+
 MessageId Message::ReplyBytes(TypeId typeId, const void* data, size_t size) const {
     auto engine = Acquire();
     if (!CanReply()) {

@@ -43,6 +43,7 @@ public:
     static void Stop();
 
     ActorSystem(const ActorSystem&) = delete;
+
     ActorSystem& operator=(const ActorSystem&) = delete;
     std::string Name() const;
     RuntimeStats Stats() const;
@@ -67,6 +68,7 @@ public:
 
 private:
     ActorSystem() = default;
+
     ~ActorSystem() = default;
     static ActorSystem& Shell();
     MessageId SendBytes(const ActorAddress& target, TypeId typeId, const void* data, size_t size,

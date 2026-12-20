@@ -50,6 +50,7 @@ Stack::Stack(Engine& engine) : engine(engine) {
 #endif
     ++engine.liveStacks;
 }
+
 Stack::~Stack() {
     --engine.liveStacks;
     Unmap(mapping, mappingSize);
@@ -263,23 +264,29 @@ Time Cell::NextDeadline() const {
 
 namespace actor_runtime {
 OperationCancelled::OperationCancelled() : std::runtime_error("Coroutine cancelled") {}
+
 CoroutineContext::CoroutineContext(detail::Fiber& fiber) : fiber(fiber) {}
+
 void CoroutineContext::CheckOwner() const {
     if (detail::currentFiber != &fiber) {
         throw std::logic_error("Inactive coroutine");
     }
 }
+
 ActorRef CoroutineContext::Self() const noexcept {
     return fiber.cell.actor->Self();
 }
+
 bool CoroutineContext::CancellationRequested() const noexcept {
     return fiber.cancelled;
 }
+
 void CoroutineContext::ThrowIfCancelled() const {
     if (fiber.cancelled) {
         throw OperationCancelled();
     }
 }
+
 bool CoroutineContext::Cancel(FiberId id) {
     CheckOwner();
     if (!fiber.children.count(id)) {

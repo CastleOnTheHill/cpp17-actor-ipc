@@ -50,6 +50,7 @@ struct Stack {
     Engine& engine;
     ~Stack();
     Stack(const Stack&) = delete;
+
     Stack& operator=(const Stack&) = delete;
     void* mapping;
     size_t mappingSize;
@@ -150,6 +151,7 @@ struct Transport {
     explicit Transport(Engine& engine);
     ~Transport();
     Transport(const Transport&) = delete;
+
     Transport& operator=(const Transport&) = delete;
     void Listen();
     void Close();

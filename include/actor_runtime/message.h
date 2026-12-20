@@ -45,6 +45,7 @@ public:
     Message() = default;
     ~Message();
     Message(const Message&) = delete;
+
     Message& operator=(const Message&) = delete;
     TypeId Type() const noexcept;
     MessageId Id() const noexcept;

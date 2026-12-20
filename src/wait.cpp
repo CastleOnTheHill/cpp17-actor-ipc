@@ -3,6 +3,7 @@
 
 namespace actor_runtime {
 WaitSpec::WaitSpec(WaitKind kind) : kind(kind) {}
+
 WaitSpec::WaitSpec(WaitKind kind, std::vector<WaitSpec> children)
     : kind(kind), children(std::move(children)) {
     if (this->children.empty()) {
@@ -18,33 +19,41 @@ WaitSpec::WaitSpec(WaitKind kind, std::vector<WaitSpec> children)
         throw std::length_error("Wait tree too deep");
     }
 }
+
 WaitSpec WaitSpec::Message(MessageKey key) {
     WaitSpec spec(WaitKind::Message);
     spec.key = key;
     return spec;
 }
+
 WaitSpec WaitSpec::Child(FiberId id) {
     WaitSpec spec(WaitKind::Child);
     spec.child = id;
     return spec;
 }
+
 WaitSpec WaitSpec::Timer(detail::Time deadline) {
     WaitSpec spec(WaitKind::Timer);
     spec.deadline = deadline;
     return spec;
 }
+
 WaitSpec WaitSpec::Any(std::vector<WaitSpec> children) {
     return WaitSpec(WaitKind::Any, std::move(children));
 }
+
 WaitSpec WaitSpec::All(std::vector<WaitSpec> children) {
     return WaitSpec(WaitKind::All, std::move(children));
 }
+
 WaitSpec WaitSpec::AllSettled(std::vector<WaitSpec> children) {
     return WaitSpec(WaitKind::AllSettled, std::move(children));
 }
+
 WaitKind WaitSpec::Kind() const noexcept {
     return kind;
 }
+
 void WaitResult::RethrowIfError() const {
     if (error) {
         std::rethrow_exception(error);
@@ -72,6 +81,7 @@ bool WaitNode::Matches(const MessagePtr& message) const {
     return message && spec.key.typeId == message->Type() &&
            spec.key.correlationId == message->CorrelationId();
 }
+
 void WaitNode::Update(const Fiber& owner, const MessagePtr& message, Time now) {
     if (done) {
         return;

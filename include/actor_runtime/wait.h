@@ -48,6 +48,7 @@ struct WaitResult {
     template <class T> const T& As() const& {
         return std::any_cast<const T&>(value);
     }
+
     template <class T> T As() && {
         return std::any_cast<T>(std::move(value));
     }

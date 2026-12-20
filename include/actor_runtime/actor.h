@@ -18,7 +18,9 @@ class Actor {
 public:
     using CoroutineBody = std::function<std::any(CoroutineContext&)>;
     virtual ~Actor() = default;
+
     Actor(const Actor&) = delete;
+
     Actor& operator=(const Actor&) = delete;
     ActorId Id() const noexcept;
     ActorRef Self() const noexcept;
@@ -32,6 +34,7 @@ protected:
     void SetIdleTimeout(std::chrono::milliseconds timeout);
     void StopSelf();
     virtual void OnStart() {}
+
     virtual void OnStop(StopReason) {}
     virtual void OnMessage(MessagePtr message) = 0;
     virtual void OnCoroutineError(FiberId, std::exception_ptr) {}
