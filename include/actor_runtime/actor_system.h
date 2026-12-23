@@ -35,6 +35,8 @@ public:
         size_t maxFibers = 256;
         size_t maxPendingCalls = 128;
         size_t cachedBuffersPerSize = 4;
+        size_t blockingThreadCount = 2;
+        size_t maxBlockingQueue = 256;
     };
     static ActorSystem& Start();
     static ActorSystem& Start(Config config);

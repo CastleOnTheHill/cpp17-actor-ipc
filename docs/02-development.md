@@ -54,6 +54,7 @@ C 头文件可直接给 C 编译器使用。系统生命周期和业务 Actor �
 | [fiber.cpp](../src/fiber.cpp) | `Launch` → `ResumeOne` → `Await` | 新建的协程何时执行，哪一次切换保存栈，何时释放。 |
 | [wait.cpp](../src/wait.cpp) | `WaitNode::Update` → `UpdateBranches` | 叶子如何完成，组合如何短路或聚合。 |
 | [transport.cpp](../src/transport.cpp)、[frame.h](../src/frame.h) | `Listen`、`Send`、`Receive`、`ValidFrame` | 套接字路径、固定帧头、接收端路由校验和退出清理。 |
+| [blocking.cpp](../src/blocking.cpp)、[blocking.h](../src/blocking.h) | `Submit`、`WorkerLoop`、`AwaitBlocking` | 外部阻塞函数在独立线程池执行；池线程只更新独立操作状态并通知归属 worker，不直接接触 Fiber/Cell/Actor。 |
 | [log.cpp](../src/log.cpp)、[log.h](../src/log.h) | `Log::Write`、`LogLine` | 所有日志的唯一下发入口；默认级别 `Warn`、默认输出 `std::cout`，回调按级别接收消息。 |
 
 ## 2. 练习沿一条调用链定位实现

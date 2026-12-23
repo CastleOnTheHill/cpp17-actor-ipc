@@ -1,6 +1,7 @@
 #pragma once
 #include "actor_runtime/actor_system.h"
 #include "actor_runtime/coroutine_context.h"
+#include "blocking.h"
 #include "log.h"
 #include <array>
 #include <atomic>
@@ -23,6 +24,7 @@ struct Worker;
 extern thread_local Cell* currentCell;
 extern thread_local Fiber* currentFiber;
 extern thread_local bool workerThread;
+extern thread_local bool blockingThread;
 
 struct WaitNode {
     explicit WaitNode(WaitSpec spec, const Fiber& owner);
@@ -82,6 +84,8 @@ struct Fiber {
     Stack stack;
     std::map<FiberId, Child> children{};
     std::unique_ptr<WaitNode> wait{};
+    std::shared_ptr<BlockingOperation> blocking{};
+    bool blockingReady = false;
     bool cancelled = false;
     bool done = false;
     WaitResult outcome{};
@@ -92,6 +96,7 @@ bool HasSanitizer() noexcept;
 struct Cell {
     Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout);
     void UpdateWaits(const MessagePtr& message);
+    void PollBlocking();
     Time NextDeadline() const;
     FiberId Launch(Actor::CoroutineBody body, FiberId parent = 0);
     bool Cancel(FiberId id);
@@ -221,6 +226,7 @@ struct Engine {
     std::atomic<size_t> errors{0};
     Transport transport;
     std::shared_ptr<PayloadPool> pool{};
+    BlockingPool blockingPool;
 };
 
 inline constexpr ActorId anonymousId = 1;

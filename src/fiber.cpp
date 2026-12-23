@@ -148,6 +148,11 @@ void Fiber::RequestCancel() {
         wait->done = true;
         Wake();
     }
+    if (blocking && !blockingReady) {
+        blockingReady = true;
+        cell.owner.engine.blockingPool.Cancel(blocking);
+        Wake();
+    }
 }
 
 void Fiber::CancelDirectChildren() {
@@ -247,6 +252,16 @@ void Cell::UpdateWaits(const MessagePtr& message) {
     auto now = Clock::now();
     for (auto& entry : fibers) {
         entry.second->Update(message, now);
+    }
+}
+
+void Cell::PollBlocking() {
+    for (auto& entry : fibers) {
+        auto& fiber = *entry.second;
+        if (fiber.blocking && !fiber.blockingReady && fiber.blocking->Completed()) {
+            fiber.blockingReady = true;
+            fiber.Wake();
+        }
     }
 }
 

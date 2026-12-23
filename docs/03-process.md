@@ -24,9 +24,10 @@ flowchart TB
 | 外部线程 | 启停系统、创建 Actor、发送、同步 `ArCall` | 持有业务互斥量时调用 `ArCall`，而目标还需要同一把锁。 |
 | IPC 接收线程 | 轮询套接字，核验报文，交给 `Deliver` | 把接收数据报理解为已经执行了业务回调。 |
 | worker 的调度栈 | 选择任务、执行回调、更新等待、切换协程 | 在回调里做阻塞 I/O 或等待同一 worker 的其他任务。 |
+| 阻塞线程池线程 | 执行 `CoroutineContext::RunBlocking` 提交的外部函数 | 直接访问协程上下文、Fiber/Cell/Actor 状态，或在其中重入 `ActorSystem::Start/Stop`。 |
 | 同一个 worker 上的协程栈 | 执行业务函数，在 `Await` 让出执行权 | 认为挂起期间 Actor 成员仍保持原值，或把当前上下文传给别的协程。 |
 
-`currentCell`、`currentFiber` 和 `workerThread` 是线程局部变量。前者让 C++ 发送路径知道当前来源 Actor，第二个用来校验 `CoroutineContext` 的归属，最后一个让运行库拒绝 worker 内部的同步调用和系统启停。worker 调用 `ArCall` 会得到 `ArWouldDeadlock`，调用系统级 `Start` 或 `Stop` 会抛出 `std::logic_error`。
+`currentCell`、`currentFiber`、`workerThread` 和 `blockingThread` 是线程局部变量。前者让 C++ 发送路径知道当前来源 Actor，第二个用来校验 `CoroutineContext` 的归属，`workerThread` 让运行库拒绝 worker 内部的同步调用和系统启停，`blockingThread` 让运行库拒绝阻塞线程池线程重入系统启停，并在线程退出清理与线程局部对象析构期间保持有效。worker 调用 `ArCall` 会得到 `ArWouldDeadlock`，worker 或阻塞线程池线程在正常运行期间调用系统级 `Start` 或 `Stop` 会抛出 `std::logic_error`；系统停机过程中的停机线程、运行时线程、清理或析构回调重入 `Stop` 会被安全忽略，避免等待自身，重入 `Start` 仍抛出 `std::logic_error`。
 
 ## 2. 调度循环如何选任务
 
@@ -143,7 +144,7 @@ stateDiagram-v2
 
 `StopActor` 接受停止请求后，新的投递会被拒绝。已选中的任务可能仍在执行，未分发的邮箱消息会丢弃。`Close` 取消并推进所有协程退出，执行 `OnStop`，然后在锁内处理本地等待者、移除名称和实例索引。`IsAlive() == false` 可能早于名称释放。需要立即同名重建时，应处理短暂的 `ArNameInUse`。
 
-系统停机时，`Engine::Stop` 先标记停止并通知在途调用，再关闭 IPC，通知并等待 worker 退出。`ActorSystem::Stop` 最后清空当前引擎引用。业务回调若永不返回，或协程一直执行且不让出，停机也会等待。排查时先检查这个 worker 当前的业务栈。
+系统停机时，`Engine::Stop` 先标记停止并通知在途调用，再关闭 IPC，通知并等待 worker 退出。`ActorSystem::Stop` 最后清空当前引擎引用。业务回调若永不返回，或协程一直执行且不让出，停机也会等待。阻塞线程池在停机时拒绝新任务、取消待执行任务，并等待在途外部调用返回后回收线程；永久阻塞的外部调用同样会拖住停机。排查时先检查这个 worker 当前的业务栈。
 
 **实践提示**　串行回调可以避免同一 Actor 两个回调同时写成员，但不能保证跨越 `Await` 的整段业务原子执行。例如扣减库存前先等待付款，恢复后要重新核对订单版本和库存。跨越挂起点持有普通互斥量还可能让下一次回调阻塞同一个 worker。
 

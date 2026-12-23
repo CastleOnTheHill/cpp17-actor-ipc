@@ -6,6 +6,26 @@ namespace actor_runtime::detail {
 static std::shared_ptr<Engine> running;
 static std::mutex lifecycle;
 static std::atomic<ActorId> nextActor{anonymousId + 1};
+static std::atomic<bool> stoppingInProgress{false};
+static thread_local bool lifecycleThread = false;
+
+struct LifecycleScope {
+    LifecycleScope() {
+        lifecycleThread = true;
+    }
+    ~LifecycleScope() {
+        lifecycleThread = false;
+    }
+};
+
+struct StoppingScope {
+    StoppingScope() {
+        stoppingInProgress.store(true);
+    }
+    ~StoppingScope() {
+        stoppingInProgress.store(false);
+    }
+};
 
 std::shared_ptr<Engine> Acquire() {
     auto engine = std::atomic_load(&running);
@@ -45,13 +65,18 @@ static void Validate(const Config& config) {
         LogLine(LogLevel::Debug) << "invalid maxMessageSize size=" << config.maxMessageSize;
         throw RuntimeError(ArInvalidArgument);
     }
+    if (!config.blockingThreadCount || !config.maxBlockingQueue) {
+        LogLine(LogLevel::Debug) << "invalid blocking pool threads=" << config.blockingThreadCount
+                                 << " queue=" << config.maxBlockingQueue;
+        throw RuntimeError(ArInvalidArgument);
+    }
 }
 
 Engine::Engine(Config config)
     : config(std::move(config)),
       epoch(static_cast<uint64_t>(Clock::now().time_since_epoch().count()) ^
             (static_cast<uint64_t>(::getpid()) << 32)),
-      transport(*this) {
+      transport(*this), blockingPool(*this) {
     Validate(this->config);
     pool = std::make_shared<PayloadPool>(this->config.cachedBuffersPerSize);
     for (size_t i = 0; i < this->config.workerCount; ++i) {
@@ -64,6 +89,7 @@ void Engine::Start() {
         if (config.enableIpc) {
             transport.Listen();
         }
+        blockingPool.Start(config.blockingThreadCount, config.maxBlockingQueue);
         for (auto& worker : workers) {
             worker->thread = std::thread(&Worker::Run, worker.get());
         }
@@ -74,6 +100,8 @@ void Engine::Start() {
 }
 
 void Engine::Stop() {
+    StoppingScope stoppingScope;
+    blockingPool.RejectNew();
     {
         std::lock_guard lock(mutex);
         stopping = true;
@@ -87,6 +115,7 @@ void Engine::Stop() {
             entry.second->changed.notify_one();
         }
     }
+    blockingPool.CancelPending();
     transport.Close();
     for (auto& worker : workers) {
         worker->changed.notify_one();
@@ -96,6 +125,7 @@ void Engine::Stop() {
             worker->thread.join();
         }
     }
+    blockingPool.Stop();
 }
 
 void Engine::RequireRunning() const {
@@ -217,10 +247,14 @@ ActorSystem& ActorSystem::Start() {
 }
 
 ActorSystem& ActorSystem::Start(Config config) {
-    if (workerThread) {
+    if (lifecycleThread) {
+        throw std::logic_error("Start inside system lifecycle");
+    }
+    if (workerThread || blockingThread) {
         throw std::logic_error("Start inside worker");
     }
     std::lock_guard lock(lifecycle);
+    LifecycleScope lifecycleScope;
     if (IsRunning()) {
         throw std::logic_error("Already running");
     }
@@ -242,10 +276,17 @@ ActorSystem& ActorSystem::Start(Config config) {
 }
 
 void ActorSystem::Stop() {
-    if (workerThread) {
+    if (lifecycleThread) {
+        return;
+    }
+    if (workerThread || blockingThread) {
+        if (stoppingInProgress.load()) {
+            return;
+        }
         throw std::logic_error("Stop inside worker");
     }
     std::lock_guard lock(lifecycle);
+    LifecycleScope lifecycleScope;
     auto engine = std::atomic_load(&running);
     if (!engine) {
         return;

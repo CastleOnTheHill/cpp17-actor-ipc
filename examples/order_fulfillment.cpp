@@ -158,7 +158,9 @@ private:
         auto approvals = context.Await(Wait::All({Wait::Child(bank), Wait::Child(compliance)}));
         context.ThrowIfCancelled();
         approvals.RethrowIfError();
-        return approvals.children[0].As<int>() == 1 && approvals.children[1].As<bool>();
+        auto settlement =
+            context.RunBlocking([amount = approvals.children[0].As<int>()] { return amount == 1; });
+        return settlement && approvals.children[1].As<bool>();
     }
 
     Scenario Decide(Context& context) {
