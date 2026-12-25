@@ -55,8 +55,8 @@ void operator delete[](void* memory, std::size_t) noexcept {
 
 namespace {
 struct Record {
-    LogLevel level;
-    std::string message;
+    LogLevel level{};
+    std::string message{};
 };
 
 class Collector {
@@ -65,10 +65,12 @@ public:
         std::lock_guard lock(mutex);
         records.push_back({level, std::string(message)});
     }
+
     size_t Count() {
         std::lock_guard lock(mutex);
         return records.size();
     }
+
     bool Has(LogLevel level, std::string_view prefix) {
         std::lock_guard lock(mutex);
         for (const auto& record : records) {
@@ -80,8 +82,8 @@ public:
     }
 
 private:
-    std::mutex mutex;
-    std::vector<Record> records;
+    std::mutex mutex{};
+    std::vector<Record> records{};
 };
 
 struct LogReset {
@@ -93,11 +95,12 @@ struct LogReset {
 
 struct CoutCapture {
     CoutCapture() : original(std::cout.rdbuf(output.rdbuf())) {}
+
     ~CoutCapture() {
         std::cout.rdbuf(original);
     }
-    std::ostringstream output;
-    std::streambuf* original;
+    std::ostringstream output{};
+    std::streambuf* original{};
 };
 
 class LoggerProbe final : public Actor {
@@ -288,20 +291,22 @@ private:
             throw InjectedFailure();
         }
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr) override {
         ++state->hookCalls;
         if (mode == Mode::Hook) {
             throw InjectedFailure();
         }
     }
+
     void OnStop(StopReason) override {
         ++state->stopCalls;
         if (mode == Mode::Stop) {
             throw InjectedFailure();
         }
     }
-    Mode mode;
-    std::shared_ptr<FaultState> state;
+    Mode mode{};
+    std::shared_ptr<FaultState> state{};
 };
 
 struct InjectionReset {

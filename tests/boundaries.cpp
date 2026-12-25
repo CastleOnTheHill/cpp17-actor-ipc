@@ -33,17 +33,20 @@ private:
             break;
         }
     }
-    std::shared_ptr<std::promise<MessagePtr>> captured;
+    std::shared_ptr<std::promise<MessagePtr>> captured{};
 };
 
 class Broken final : public Actor {
     void OnStart() override {
         throw std::logic_error("init");
     }
+
     void OnMessage(MessagePtr) override {}
+
     void OnCoroutineError(FiberId, std::exception_ptr) override {
         throw std::logic_error("hook");
     }
+
     void OnStop(StopReason) override {
         Start({});
     }

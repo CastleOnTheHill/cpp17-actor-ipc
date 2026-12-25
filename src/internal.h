@@ -1,6 +1,7 @@
 #pragma once
 #include "actor_runtime/actor_system.h"
 #include "actor_runtime/coroutine_context.h"
+#include "blocking.h"
 #include "log.h"
 #include <array>
 #include <atomic>
@@ -23,6 +24,7 @@ struct Worker;
 extern thread_local Cell* currentCell;
 extern thread_local Fiber* currentFiber;
 extern thread_local bool workerThread;
+extern thread_local bool blockingThread;
 
 struct WaitNode {
     explicit WaitNode(WaitSpec spec, const Fiber& owner);
@@ -34,8 +36,8 @@ struct WaitNode {
     Time NextDeadline() const;
     WaitSpec spec;
     bool done = false;
-    WaitResult result;
-    std::vector<WaitNode> branches;
+    WaitResult result{};
+    std::vector<WaitNode> branches{};
 };
 
 struct Context {
@@ -50,15 +52,16 @@ struct Stack {
     Engine& engine;
     ~Stack();
     Stack(const Stack&) = delete;
+
     Stack& operator=(const Stack&) = delete;
-    void* mapping;
-    size_t mappingSize;
-    Context context;
+    void* mapping{};
+    size_t mappingSize{};
+    Context context{};
 };
 
 struct Child {
-    ChildLifetime lifetime;
-    std::optional<WaitResult> completion;
+    ChildLifetime lifetime{};
+    std::optional<WaitResult> completion{};
 };
 
 struct Fiber {
@@ -72,18 +75,20 @@ struct Fiber {
     void RequestCancel();
     void CancelDirectChildren();
     void CancelDescendants();
-    std::list<FiberId>::iterator queuePosition;
+    std::list<FiberId>::iterator queuePosition{};
     void Finish();
     Cell& cell;
-    FiberId id;
-    Actor::CoroutineBody body;
-    FiberId parent;
+    FiberId id{};
+    Actor::CoroutineBody body{};
+    FiberId parent{};
     Stack stack;
-    std::map<FiberId, Child> children;
-    std::unique_ptr<WaitNode> wait;
+    std::map<FiberId, Child> children{};
+    std::unique_ptr<WaitNode> wait{};
+    std::shared_ptr<BlockingOperation> blocking{};
+    bool blockingReady = false;
     bool cancelled = false;
     bool done = false;
-    WaitResult outcome;
+    WaitResult outcome{};
 };
 
 bool HasSanitizer() noexcept;
@@ -91,6 +96,7 @@ bool HasSanitizer() noexcept;
 struct Cell {
     Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout);
     void UpdateWaits(const MessagePtr& message);
+    void PollBlocking();
     Time NextDeadline() const;
     FiberId Launch(Actor::CoroutineBody body, FiberId parent = 0);
     bool Cancel(FiberId id);
@@ -98,16 +104,16 @@ struct Cell {
     void CancelAll();
     void Report(FiberId id, std::exception_ptr error);
     Worker& owner;
-    std::unique_ptr<Actor> actor;
-    Duration idleTimeout;
+    std::unique_ptr<Actor> actor{};
+    Duration idleTimeout{};
     Time lastMessage = Clock::now();
     bool starting = true;
     bool closing = false;
-    std::optional<StopReason> stopping;
-    std::deque<MessagePtr> mailbox;
-    std::map<FiberId, std::unique_ptr<Fiber>> fibers;
-    std::list<FiberId> ready;
-    std::list<FiberId> parked;
+    std::optional<StopReason> stopping{};
+    std::deque<MessagePtr> mailbox{};
+    std::map<FiberId, std::unique_ptr<Fiber>> fibers{};
+    std::list<FiberId> ready{};
+    std::list<FiberId> parked{};
     bool preferMessage = false;
 };
 
@@ -122,34 +128,35 @@ struct Worker {
     void Execute();
     void Close();
     Engine& engine;
-    std::thread thread;
-    std::condition_variable changed;
-    std::list<std::shared_ptr<Cell>> actors;
-    Context scheduler;
-    std::shared_ptr<Cell> selected;
-    MessagePtr message;
+    std::thread thread{};
+    std::condition_variable changed{};
+    std::list<std::shared_ptr<Cell>> actors{};
+    Context scheduler{};
+    std::shared_ptr<Cell> selected{};
+    MessagePtr message{};
     Task task = Task::None;
 };
 
 struct Destination {
-    ActorAddress address;
+    ActorAddress address{};
     ActorId instance = 0;
     uint64_t epoch = 0;
 };
 
 struct Packet {
-    TypeId type;
-    MessageId id;
-    MessageId correlation;
-    Route source;
-    const void* data;
-    size_t size;
+    TypeId type{};
+    MessageId id{};
+    MessageId correlation{};
+    Route source{};
+    const void* data{};
+    size_t size{};
 };
 
 struct Transport {
     explicit Transport(Engine& engine);
     ~Transport();
     Transport(const Transport&) = delete;
+
     Transport& operator=(const Transport&) = delete;
     void Listen();
     void Close();
@@ -159,20 +166,20 @@ struct Transport {
     Engine& engine;
     int socketFd = -1;
     int lockFd = -1;
-    std::string path;
-    std::string lockPath;
+    std::string path{};
+    std::string lockPath{};
     struct stat boundSocket{};
     bool createdLock = false;
-    std::thread thread;
+    std::thread thread{};
     std::atomic<bool> closed{false};
 };
 
 struct Pending {
-    Time deadline;
+    Time deadline{};
     ActorId localTarget = 0;
     bool stopped = false;
-    std::condition_variable changed;
-    MessagePtr response;
+    std::condition_variable changed{};
+    MessagePtr response{};
 };
 
 struct PayloadPool {
@@ -180,8 +187,8 @@ struct PayloadPool {
     explicit PayloadPool(size_t count);
     Buffer Copy(const void* data, size_t size);
     void Release(Buffer buffer);
-    std::mutex mutex;
-    std::array<std::vector<Buffer>, 11> bins;
+    std::mutex mutex{};
+    std::array<std::vector<Buffer>, 11> bins{};
 };
 
 struct Engine {
@@ -203,22 +210,23 @@ struct Engine {
     void BindCaller(const Packet& packet, ActorId actor);
     void FailCalls(ActorId actor);
     void CheckPayloadSize(size_t size) const;
-    Config config;
-    uint64_t epoch;
-    std::mutex mutex;
+    Config config{};
+    uint64_t epoch{};
+    std::mutex mutex{};
     bool stopping = false;
-    std::vector<std::unique_ptr<Worker>> workers;
+    std::vector<std::unique_ptr<Worker>> workers{};
     size_t nextWorker = 0;
-    std::map<ActorId, Cell*> instances;
-    std::map<std::string, ActorId, std::less<>> names;
-    std::map<MessageId, Pending*> calls;
+    std::map<ActorId, Cell*> instances{};
+    std::map<std::string, ActorId, std::less<>> names{};
+    std::map<MessageId, Pending*> calls{};
     std::atomic<size_t> liveStacks{0};
     std::atomic<size_t> liveFibers{0};
     std::atomic<size_t> switches{0};
     std::atomic<size_t> dropped{0};
     std::atomic<size_t> errors{0};
     Transport transport;
-    std::shared_ptr<PayloadPool> pool;
+    std::shared_ptr<PayloadPool> pool{};
+    BlockingPool blockingPool;
 };
 
 inline constexpr ActorId anonymousId = 1;

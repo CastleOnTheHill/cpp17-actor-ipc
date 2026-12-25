@@ -50,6 +50,7 @@ Stack::Stack(Engine& engine) : engine(engine) {
 #endif
     ++engine.liveStacks;
 }
+
 Stack::~Stack() {
     --engine.liveStacks;
     Unmap(mapping, mappingSize);
@@ -145,6 +146,11 @@ void Fiber::RequestCancel() {
     LogLine(LogLevel::Debug) << "fiber cancelled actor=" << cell.actor->Name() << " fiber=" << id;
     if (wait && !wait->done) {
         wait->done = true;
+        Wake();
+    }
+    if (blocking && !blockingReady) {
+        blockingReady = true;
+        cell.owner.engine.blockingPool.Cancel(blocking);
         Wake();
     }
 }
@@ -249,6 +255,16 @@ void Cell::UpdateWaits(const MessagePtr& message) {
     }
 }
 
+void Cell::PollBlocking() {
+    for (auto& entry : fibers) {
+        auto& fiber = *entry.second;
+        if (fiber.blocking && !fiber.blockingReady && fiber.blocking->Completed()) {
+            fiber.blockingReady = true;
+            fiber.Wake();
+        }
+    }
+}
+
 Time Cell::NextDeadline() const {
     auto time = Time::max();
     for (auto& entry : fibers) {
@@ -263,23 +279,29 @@ Time Cell::NextDeadline() const {
 
 namespace actor_runtime {
 OperationCancelled::OperationCancelled() : std::runtime_error("Coroutine cancelled") {}
+
 CoroutineContext::CoroutineContext(detail::Fiber& fiber) : fiber(fiber) {}
+
 void CoroutineContext::CheckOwner() const {
     if (detail::currentFiber != &fiber) {
         throw std::logic_error("Inactive coroutine");
     }
 }
+
 ActorRef CoroutineContext::Self() const noexcept {
     return fiber.cell.actor->Self();
 }
+
 bool CoroutineContext::CancellationRequested() const noexcept {
     return fiber.cancelled;
 }
+
 void CoroutineContext::ThrowIfCancelled() const {
     if (fiber.cancelled) {
         throw OperationCancelled();
     }
 }
+
 bool CoroutineContext::Cancel(FiberId id) {
     CheckOwner();
     if (!fiber.children.count(id)) {

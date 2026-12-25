@@ -6,6 +6,26 @@ namespace actor_runtime::detail {
 static std::shared_ptr<Engine> running;
 static std::mutex lifecycle;
 static std::atomic<ActorId> nextActor{anonymousId + 1};
+static std::atomic<bool> stoppingInProgress{false};
+static thread_local bool lifecycleThread = false;
+
+struct LifecycleScope {
+    LifecycleScope() {
+        lifecycleThread = true;
+    }
+    ~LifecycleScope() {
+        lifecycleThread = false;
+    }
+};
+
+struct StoppingScope {
+    StoppingScope() {
+        stoppingInProgress.store(true);
+    }
+    ~StoppingScope() {
+        stoppingInProgress.store(false);
+    }
+};
 
 std::shared_ptr<Engine> Acquire() {
     auto engine = std::atomic_load(&running);
@@ -30,6 +50,7 @@ static bool InvalidSystemName(const Config& config) {
     }
     return !ValidName(config.name);
 }
+
 static void Validate(const Config& config) {
     if (InvalidSystemName(config)) {
         LogLine(LogLevel::Debug) << "invalid system name name=" << config.name;
@@ -44,13 +65,18 @@ static void Validate(const Config& config) {
         LogLine(LogLevel::Debug) << "invalid maxMessageSize size=" << config.maxMessageSize;
         throw RuntimeError(ArInvalidArgument);
     }
+    if (!config.blockingThreadCount || !config.maxBlockingQueue) {
+        LogLine(LogLevel::Debug) << "invalid blocking pool threads=" << config.blockingThreadCount
+                                 << " queue=" << config.maxBlockingQueue;
+        throw RuntimeError(ArInvalidArgument);
+    }
 }
 
 Engine::Engine(Config config)
     : config(std::move(config)),
       epoch(static_cast<uint64_t>(Clock::now().time_since_epoch().count()) ^
             (static_cast<uint64_t>(::getpid()) << 32)),
-      transport(*this) {
+      transport(*this), blockingPool(*this) {
     Validate(this->config);
     pool = std::make_shared<PayloadPool>(this->config.cachedBuffersPerSize);
     for (size_t i = 0; i < this->config.workerCount; ++i) {
@@ -63,6 +89,7 @@ void Engine::Start() {
         if (config.enableIpc) {
             transport.Listen();
         }
+        blockingPool.Start(config.blockingThreadCount, config.maxBlockingQueue);
         for (auto& worker : workers) {
             worker->thread = std::thread(&Worker::Run, worker.get());
         }
@@ -73,6 +100,8 @@ void Engine::Start() {
 }
 
 void Engine::Stop() {
+    StoppingScope stoppingScope;
+    blockingPool.RejectNew();
     {
         std::lock_guard lock(mutex);
         stopping = true;
@@ -86,6 +115,7 @@ void Engine::Stop() {
             entry.second->changed.notify_one();
         }
     }
+    blockingPool.CancelPending();
     transport.Close();
     for (auto& worker : workers) {
         worker->changed.notify_one();
@@ -95,6 +125,7 @@ void Engine::Stop() {
             worker->thread.join();
         }
     }
+    blockingPool.Stop();
 }
 
 void Engine::RequireRunning() const {
@@ -210,14 +241,20 @@ ActorSystem& ActorSystem::Shell() {
     static ActorSystem system;
     return system;
 }
+
 ActorSystem& ActorSystem::Start() {
     return Start(Config{});
 }
+
 ActorSystem& ActorSystem::Start(Config config) {
-    if (workerThread) {
+    if (lifecycleThread) {
+        throw std::logic_error("Start inside system lifecycle");
+    }
+    if (workerThread || blockingThread) {
         throw std::logic_error("Start inside worker");
     }
     std::lock_guard lock(lifecycle);
+    LifecycleScope lifecycleScope;
     if (IsRunning()) {
         throw std::logic_error("Already running");
     }
@@ -239,10 +276,17 @@ ActorSystem& ActorSystem::Start(Config config) {
 }
 
 void ActorSystem::Stop() {
-    if (workerThread) {
+    if (lifecycleThread) {
+        return;
+    }
+    if (workerThread || blockingThread) {
+        if (stoppingInProgress.load()) {
+            return;
+        }
         throw std::logic_error("Stop inside worker");
     }
     std::lock_guard lock(lifecycle);
+    LifecycleScope lifecycleScope;
     auto engine = std::atomic_load(&running);
     if (!engine) {
         return;
@@ -256,6 +300,7 @@ void ActorSystem::Stop() {
 bool ActorSystem::IsRunning() {
     return !!std::atomic_load(&running);
 }
+
 ActorSystem& ActorSystem::Instance() {
     if (!IsRunning()) {
         throw std::logic_error("Not running");
@@ -266,6 +311,7 @@ ActorSystem& ActorSystem::Instance() {
 std::string ActorSystem::Name() const {
     return Acquire()->config.name;
 }
+
 RuntimeStats ActorSystem::Stats() const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);
@@ -278,9 +324,11 @@ RuntimeStats ActorSystem::Stats() const {
 ActorRef ActorSystem::RegisterActor(std::unique_ptr<Actor> actor, ActorOptions options) {
     return Acquire()->Register(std::move(actor), std::move(options));
 }
+
 ActorRef ActorSystem::Ref(ActorId id) const noexcept {
     return ActorRef(id);
 }
+
 std::optional<ActorRef> ActorSystem::Find(std::string_view name) const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);
@@ -294,44 +342,56 @@ std::optional<ActorRef> ActorSystem::Find(std::string_view name) const {
 bool ActorSystem::StopActor(ActorRef ref) {
     return Acquire()->Configure(ref, {});
 }
+
 bool ActorSystem::SetIdleTimeout(ActorRef ref, Duration timeout) {
     return Acquire()->Configure(ref, timeout);
 }
 
 Actor::Actor() : generation(Acquire()->epoch) {}
+
 Actor::Actor(ActorSystem&) : Actor() {}
+
 ActorId Actor::Id() const noexcept {
     return self.Id();
 }
+
 ActorRef Actor::Self() const noexcept {
     return self;
 }
+
 const std::string& Actor::Name() const noexcept {
     return address.name;
 }
+
 ActorAddress Actor::Address() const {
     return address;
 }
+
 FiberId Actor::Start(CoroutineBody body) {
     if (!currentCell || currentCell->actor.get() != this || currentCell->closing) {
         throw std::logic_error("Outside active actor");
     }
     return currentCell->Launch(std::move(body));
 }
+
 void Actor::SetIdleTimeout(Duration timeout) {
     ActorSystem::Instance().SetIdleTimeout(self, timeout);
 }
+
 void Actor::StopSelf() {
     ActorSystem::Instance().StopActor(self);
 }
 
 ActorRef::ActorRef(ActorId id) : id(id) {}
+
 ActorId ActorRef::Id() const noexcept {
     return id;
 }
+
 ActorRef::operator bool() const noexcept {
     return id != 0;
 }
+
 bool ActorRef::IsAlive() const {
     auto engine = std::atomic_load(&running);
     if (!engine) {
@@ -340,6 +400,7 @@ bool ActorRef::IsAlive() const {
     std::lock_guard lock(engine->mutex);
     return engine->Lookup(id);
 }
+
 ActorAddress ActorRef::Address() const {
     auto engine = Acquire();
     std::lock_guard lock(engine->mutex);

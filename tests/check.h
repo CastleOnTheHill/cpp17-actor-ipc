@@ -57,5 +57,5 @@ template <class Function> int Run(Function function) {
 }
 
 struct Number {
-    int32_t value;
+    int32_t value{};
 };

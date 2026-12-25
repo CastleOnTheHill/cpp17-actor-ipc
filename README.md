@@ -67,7 +67,7 @@ int main() {
 
 | 需求 | 入口与行为 |
 |---|---|
-| 单例 | `ActorSystem::Start` 重复启动抛出逻辑错误，`Stop` 可重复调用。运行时工作线程不得调用这两个函数。 |
+| 单例 | `ActorSystem::Start` 重复启动抛出逻辑错误，`Stop` 可重复调用。运行时工作线程及阻塞调用线程不得调用这两个函数；系统停机期间，正在停机清理/析构的同线程及运行时线程重入 `Stop` 会安全返回，重入 `Start` 仍抛出逻辑错误。 |
 | 本地实例 | `Spawn<T>` 或 `RegisterActor` 返回本地实例句柄。旧句柄在销毁后失效，重启和同名重建也不会复用它。 |
 | 逻辑地址 | `system.Send({systemName, actorName}, type, payload)` 按名寻址。系统名为空时发往本地。系统中的 Actor 名称唯一，省略时自动分配并跳过已占用的名称。 |
 | 名称规则 | 使用 1 至 47 个英文字母、数字、下划线、连字符或点。启用 IPC 后系统名必填。 |
@@ -130,6 +130,8 @@ Unix 域数据报使用当前有效用户的私有目录 `/tmp/actor17-<uid>`。
 | maxFibers | 256 | 同时存在的协程数 |
 | maxPendingCalls | 128 | 同时在途的 C 同步调用数 |
 | cachedBuffersPerSize | 4 | 每个尺寸档的空闲缓冲区缓存量，设 0 禁用缓存 |
+| blockingThreadCount | 2 | 阻塞调用线程数，至少 1 |
+| maxBlockingQueue | 256 | 阻塞调用待执行队列容量，至少 1 |
 
 缓存按 64 字节至 64 KiB 的 2 次幂分档，按需分配。进程仍会使用堆分配。默认 256 个协程同时存在时，用户栈映射合计约 64 MiB，另需保护页、系统线程、邮箱及业务内存。嵌入式设备应根据实测栈深和并发调整配置。
 
@@ -142,6 +144,21 @@ Unix 域数据报使用当前有效用户的私有目录 `/tmp/actor17-<uid>`。
 - 等待树可以混合消息、子协程和单调时钟定时器。为控制小栈的递归开销，`WaitSpec::maxDepth` 为 32，叶节点算 1 层，构造超限时抛出 `std::length_error`。这个上限只限制等待表达式的嵌套层数。升级时请重新编译并链接使用 `WaitSpec` 的 C++ 模块，其对象布局已变化。
 - `Cancel` 迭代地向关联子协程传递取消请求，返回时清理可能仍在进行。需要确认清理完成时，使用 `Await(WaitSpec::Child(id))` 等待该子协程退出。被取消的协程可调用 `ThrowIfCancelled` 展开栈。子协程完成记录保留至父协程退出，以支持重复等待。长生命周期循环应避免无限创建子任务。
 - `std::any` 只出现在协程内部返回值和等待结果中。消息负载始终采用 C 结构体。
+
+## 阻塞调用
+
+在协程中调用 `CoroutineContext::RunBlocking(callable)` 会把外部阻塞函数交给当前系统独立的阻塞线程池执行，当前协程挂起并让出 worker，其他 Actor 仍可在该 worker 上处理消息。支持按值返回（含仅可移动类型）、`void` 和原异常回传；异常在调用协程中按原类型重新抛出。引用返回（`T&`、`const T&`、`T&&`）会在编译期被 `static_assert` 拒绝，避免返回内部 callable 副本成员的悬垂引用。每个 Engine 都有自己的阻塞线程池，`Config::blockingThreadCount` 和 `Config::maxBlockingQueue` 分别控制线程数与待执行队列容量，两者都必须至少为 1。
+
+```cpp
+auto file = std::make_shared<File>(path);
+auto bytes = context.RunBlocking([file] { return file->ReadAll(); });
+```
+
+- 必须从所属协程调用，且与 `Await` 一样不能在 `catch` 或异常展开期间挂起；此情况下抛出 `std::logic_error` 且不提交任务。
+- 外部函数在阻塞线程池线程运行，不持有运行库锁，也不得访问当前协程栈、`CoroutineContext` 或依赖 worker 的线程局部状态；正常运行期间在其中调用 `ActorSystem::Start` 或 `ActorSystem::Stop` 会抛出 `std::logic_error`，系统停机期间运行时线程或停机清理/析构回调重入 `Stop` 会安全返回，重入 `Start` 仍抛出 `std::logic_error`。不要在阻塞函数中同步等待依赖该调用结果的 Actor 业务。
+- 外部函数捕获的对象必须在调用返回前保持有效。协程取消或 Actor 关闭会及时结束等待并抛出 `OperationCancelled`，但已经在执行的外部调用不会被强行中断；若需要让迟到结果安全返回，应按值捕获 `shared_ptr` 等共享所有权对象，或由调用方保证对象存活到外部调用结束。
+- 队列已满时 `RunBlocking` 立即抛出 `RuntimeError(ArLimitReached)`，不会阻塞调度线程；停机期间提交抛出 `RuntimeError(ArSystemStopping)`。
+- 协程取消或 Actor 关闭会跳过尚未执行的待执行任务，并丢弃在途调用的迟到结果；被取消的排队任务在池线程取出或停机清理前仍占用队列名额。系统停机先拒绝新任务并取消待执行任务，再等待在途外部调用返回并回收线程；不强杀也不遗留分离线程，因此永久阻塞的外部调用会拖住 `ActorSystem::Stop`，调用方应自行保证外部调用最终返回或设置超时。
 
 ## 检查与复现
 

@@ -6,7 +6,7 @@
 #endif
 
 struct BigPayload {
-    uint8_t bytes[4096];
+    uint8_t bytes[4096]{};
 };
 
 static void InspectBuffer([[maybe_unused]] uint8_t* buffer, [[maybe_unused]] size_t length) {

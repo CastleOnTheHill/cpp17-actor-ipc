@@ -192,11 +192,12 @@ static void ExistingFile() {
 }
 
 struct Value {
-    int number;
+    int number{};
     const Value* operator&() const {
         static const Value fallback{-1};
         return std::addressof(fallback);
     }
+
     Value* operator&() {
         static Value fallback{-1};
         return std::addressof(fallback);
@@ -228,12 +229,14 @@ static void RealAddress() {
 
 struct CopyFailure {
     explicit CopyFailure(std::shared_ptr<int> attempts) : attempts(std::move(attempts)) {}
+
     CopyFailure(CopyFailure&&) noexcept = default;
+
     CopyFailure(const CopyFailure& other) {
         ++*other.attempts;
         throw std::domain_error("copy failed");
     }
-    std::shared_ptr<int> attempts;
+    std::shared_ptr<int> attempts{};
 };
 
 static void BranchIsolation() {
@@ -290,8 +293,8 @@ static void DepthBoundary() {
 
 int main(int argc, char** argv) {
     struct Case {
-        const char* name;
-        void (*test)();
+        const char* name{};
+        void (*test)(){};
     };
     Case cases[] = {
         {"pending", PendingCall}, {"names", AutomaticNames}, {"catch", HandlerIsolation},

@@ -16,11 +16,12 @@ private:
             return {};
         });
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr error) override {
         done->set_exception(error);
     }
-    CoroutineBody body;
-    std::shared_ptr<std::promise<void>> done;
+    CoroutineBody body{};
+    std::shared_ptr<std::promise<void>> done{};
 };
 
 inline void TestJob(Actor::CoroutineBody body) {

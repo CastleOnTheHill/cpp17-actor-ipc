@@ -11,17 +11,20 @@ public:
     explicit Resource(State& state) : state(state), data(16000, 29) {
         ++state.entered;
     }
+
     ~Resource() {
         if (data.back() == 29) {
             ++state.destroyed;
         }
     }
+
     Resource(const Resource&) = delete;
+
     Resource& operator=(const Resource&) = delete;
 
 private:
     State& state;
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data{};
 };
 
 class Suspended final : public Actor {
@@ -43,7 +46,7 @@ private:
             return {};
         });
     }
-    std::shared_ptr<State> state;
+    std::shared_ptr<State> state{};
 };
 
 static void StopSuspended() {

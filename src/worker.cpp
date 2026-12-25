@@ -77,6 +77,7 @@ Task Worker::Inspect(Cell& cell, Time now, Time& wake) {
         cell.starting = false;
         return Task::Start;
     }
+    cell.PollBlocking();
     if (cell.idleTimeout.count() && cell.mailbox.empty() && cell.fibers.empty()) {
         auto end = cell.lastMessage + cell.idleTimeout;
         if (end <= now) {
@@ -188,6 +189,5 @@ void Worker::Run() {
         selected.reset();
     }
     LogLine(LogLevel::Debug) << "worker stopped thread=" << std::this_thread::get_id();
-    workerThread = false;
 }
 }

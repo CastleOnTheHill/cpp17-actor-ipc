@@ -15,11 +15,11 @@ enum class Scenario { Sale, OutOfStock, PaymentTimeout, CustomerCancel };
 enum class Action : uint32_t { Answer, Ignore, Cancel };
 enum : TypeId { Begin = 200, Query, Response, CancelOrder };
 struct Request {
-    int32_t value;
-    uint32_t action;
+    int32_t value{};
+    uint32_t action{};
 };
 struct Answer {
-    int32_t value;
+    int32_t value{};
 };
 
 struct Counters {
@@ -31,6 +31,7 @@ struct Reservation {
     explicit Reservation(Counters& counts) : counts(counts) {
         ++counts.opened;
     }
+
     ~Reservation() {
         ++counts.closed;
     }
@@ -65,8 +66,8 @@ class Services final : public Actor {
 };
 
 struct Session {
-    Counters counts;
-    std::promise<Scenario> done;
+    Counters counts{};
+    std::promise<Scenario> done{};
 };
 
 class Order final : public Actor {
@@ -75,9 +76,9 @@ public:
         : service(service), scenario(scenario), session(std::move(session)) {}
 
 private:
-    ActorRef service;
-    Scenario scenario;
-    std::shared_ptr<Session> session;
+    ActorRef service{};
+    Scenario scenario{};
+    std::shared_ptr<Session> session{};
 
     int Ask(Context& context, Request query) {
         Reservation resource(session->counts);
@@ -157,7 +158,9 @@ private:
         auto approvals = context.Await(Wait::All({Wait::Child(bank), Wait::Child(compliance)}));
         context.ThrowIfCancelled();
         approvals.RethrowIfError();
-        return approvals.children[0].As<int>() == 1 && approvals.children[1].As<bool>();
+        auto settlement =
+            context.RunBlocking([amount = approvals.children[0].As<int>()] { return amount == 1; });
+        return settlement && approvals.children[1].As<bool>();
     }
 
     Scenario Decide(Context& context) {
@@ -202,6 +205,7 @@ private:
             return {};
         });
     }
+
     void OnCoroutineError(FiberId, std::exception_ptr error) override {
         session->done.set_exception(error);
     }
