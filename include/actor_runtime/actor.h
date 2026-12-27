@@ -30,6 +30,7 @@ public:
 protected:
     Actor();
     explicit Actor(ActorSystem&);
+    explicit Actor(uint64_t generation);
     FiberId Start(CoroutineBody body);
     void SetIdleTimeout(std::chrono::milliseconds timeout);
     void StopSelf();

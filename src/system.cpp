@@ -27,6 +27,10 @@ struct StoppingScope {
     }
 };
 
+static bool RuntimeThread() {
+    return workerThread || blockingThread || watchdogThread;
+}
+
 std::shared_ptr<Engine> Acquire() {
     auto engine = std::atomic_load(&running);
     if (!engine) {
@@ -51,6 +55,19 @@ static bool InvalidSystemName(const Config& config) {
     return !ValidName(config.name);
 }
 
+static int64_t MaxWatchdogInterval() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::duration::max() / 2)
+        .count();
+}
+
+static void ValidateWatchdog(const Config& config) {
+    if (config.watchdogInterval < 0 || config.watchdogInterval > MaxWatchdogInterval()) {
+        LogLine(LogLevel::Debug) << "invalid watchdogInterval ms=" << config.watchdogInterval;
+        throw RuntimeError(ArInvalidArgument);
+    }
+}
+
 static void Validate(const Config& config) {
     if (InvalidSystemName(config)) {
         LogLine(LogLevel::Debug) << "invalid system name name=" << config.name;
@@ -70,13 +87,14 @@ static void Validate(const Config& config) {
                                  << " queue=" << config.maxBlockingQueue;
         throw RuntimeError(ArInvalidArgument);
     }
+    ValidateWatchdog(config);
 }
 
 Engine::Engine(Config config)
     : config(std::move(config)),
       epoch(static_cast<uint64_t>(Clock::now().time_since_epoch().count()) ^
             (static_cast<uint64_t>(::getpid()) << 32)),
-      transport(*this), blockingPool(*this) {
+      transport(*this), blockingPool(*this), watchdog(*this) {
     Validate(this->config);
     pool = std::make_shared<PayloadPool>(this->config.cachedBuffersPerSize);
     for (size_t i = 0; i < this->config.workerCount; ++i) {
@@ -93,6 +111,7 @@ void Engine::Start() {
         for (auto& worker : workers) {
             worker->thread = std::thread(&Worker::Run, worker.get());
         }
+        watchdog.Start();
     } catch (...) {
         Stop();
         throw;
@@ -110,11 +129,13 @@ void Engine::Stop() {
             if (!reason) {
                 reason = StopReason::SystemShutdown;
             }
+            entry.second->watchdog.pending = false;
         }
         for (auto& entry : calls) {
             entry.second->changed.notify_one();
         }
     }
+    watchdog.Stop();
     blockingPool.CancelPending();
     transport.Close();
     for (auto& worker : workers) {
@@ -250,7 +271,7 @@ ActorSystem& ActorSystem::Start(Config config) {
     if (lifecycleThread) {
         throw std::logic_error("Start inside system lifecycle");
     }
-    if (workerThread || blockingThread) {
+    if (RuntimeThread()) {
         throw std::logic_error("Start inside worker");
     }
     std::lock_guard lock(lifecycle);
@@ -279,7 +300,7 @@ void ActorSystem::Stop() {
     if (lifecycleThread) {
         return;
     }
-    if (workerThread || blockingThread) {
+    if (RuntimeThread()) {
         if (stoppingInProgress.load()) {
             return;
         }
@@ -348,6 +369,8 @@ bool ActorSystem::SetIdleTimeout(ActorRef ref, Duration timeout) {
 }
 
 Actor::Actor() : generation(Acquire()->epoch) {}
+
+Actor::Actor(uint64_t generation) : generation(generation) {}
 
 Actor::Actor(ActorSystem&) : Actor() {}
 

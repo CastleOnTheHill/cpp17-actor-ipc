@@ -3,6 +3,7 @@
 #include "actor_runtime/coroutine_context.h"
 #include "blocking.h"
 #include "log.h"
+#include "watchdog.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -25,6 +26,7 @@ extern thread_local Cell* currentCell;
 extern thread_local Fiber* currentFiber;
 extern thread_local bool workerThread;
 extern thread_local bool blockingThread;
+extern thread_local bool watchdogThread;
 
 struct WaitNode {
     explicit WaitNode(WaitSpec spec, const Fiber& owner);
@@ -97,6 +99,7 @@ struct Cell {
     Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout);
     void UpdateWaits(const MessagePtr& message);
     void PollBlocking();
+    void RespondWatchdog(const WatchdogProbe& probe);
     Time NextDeadline() const;
     FiberId Launch(Actor::CoroutineBody body, FiberId parent = 0);
     bool Cancel(FiberId id);
@@ -114,10 +117,12 @@ struct Cell {
     std::map<FiberId, std::unique_ptr<Fiber>> fibers{};
     std::list<FiberId> ready{};
     std::list<FiberId> parked{};
+    WatchdogProbe watchdog{};
     bool preferMessage = false;
+    bool preferWatchdog = false;
 };
 
-enum class Task { None, Start, Message, Resume, Timer, Stop };
+enum class Task { None, Start, Message, Resume, Timer, Stop, Watchdog };
 struct Worker {
     explicit Worker(Engine& engine);
     void Run();
@@ -134,6 +139,7 @@ struct Worker {
     Context scheduler{};
     std::shared_ptr<Cell> selected{};
     MessagePtr message{};
+    WatchdogProbe watchdogProbe{};
     Task task = Task::None;
 };
 
@@ -210,6 +216,8 @@ struct Engine {
     void BindCaller(const Packet& packet, ActorId actor);
     void FailCalls(ActorId actor);
     void CheckPayloadSize(size_t size) const;
+    std::vector<WatchdogTarget> WatchdogActiveTargets();
+    std::vector<WatchdogTarget> WatchdogEnqueueRound(uint64_t expectedEpoch, uint64_t round);
     Config config{};
     uint64_t epoch{};
     std::mutex mutex{};
@@ -227,6 +235,7 @@ struct Engine {
     Transport transport;
     std::shared_ptr<PayloadPool> pool{};
     BlockingPool blockingPool;
+    Watchdog watchdog;
 };
 
 inline constexpr ActorId anonymousId = 1;

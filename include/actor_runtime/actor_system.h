@@ -1,5 +1,6 @@
 #pragma once
 #include "actor.h"
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -37,6 +38,7 @@ public:
         size_t cachedBuffersPerSize = 4;
         size_t blockingThreadCount = 2;
         size_t maxBlockingQueue = 256;
+        int64_t watchdogInterval = 5000;
     };
     static ActorSystem& Start();
     static ActorSystem& Start(Config config);

@@ -25,9 +25,10 @@ flowchart TB
 | IPC 接收线程 | 轮询套接字，核验报文，交给 `Deliver` | 把接收数据报理解为已经执行了业务回调。 |
 | worker 的调度栈 | 选择任务、执行回调、更新等待、切换协程 | 在回调里做阻塞 I/O 或等待同一 worker 的其他任务。 |
 | 阻塞线程池线程 | 执行 `CoroutineContext::RunBlocking` 提交的外部函数 | 直接访问协程上下文、Fiber/Cell/Actor 状态，或在其中重入 `ActorSystem::Start/Stop`。 |
+| 可靠性 Actor 专属调度线程 | 运行内置可靠性 Actor 的生命周期，按配置周期发探测、处理应答并记录首次超时 | 用后台扫描线程、`IsAlive` 或业务 Worker 定时器代替；在日志回调或 TLS 析构中直接启停系统，或依赖线程自 join。 |
 | 同一个 worker 上的协程栈 | 执行业务函数，在 `Await` 让出执行权 | 认为挂起期间 Actor 成员仍保持原值，或把当前上下文传给别的协程。 |
 
-`currentCell`、`currentFiber`、`workerThread` 和 `blockingThread` 是线程局部变量。前者让 C++ 发送路径知道当前来源 Actor，第二个用来校验 `CoroutineContext` 的归属，`workerThread` 让运行库拒绝 worker 内部的同步调用和系统启停，`blockingThread` 让运行库拒绝阻塞线程池线程重入系统启停，并在线程退出清理与线程局部对象析构期间保持有效。worker 调用 `ArCall` 会得到 `ArWouldDeadlock`，worker 或阻塞线程池线程在正常运行期间调用系统级 `Start` 或 `Stop` 会抛出 `std::logic_error`；系统停机过程中的停机线程、运行时线程、清理或析构回调重入 `Stop` 会被安全忽略，避免等待自身，重入 `Start` 仍抛出 `std::logic_error`。
+`currentCell`、`currentFiber`、`workerThread`、`blockingThread` 和 `watchdogThread` 是线程局部变量。前者让 C++ 发送路径知道当前来源 Actor，第二个用来校验 `CoroutineContext` 的归属，`workerThread` 让运行库拒绝 worker 内部的同步调用和系统启停，`blockingThread` 和 `watchdogThread` 分别让运行库拒绝阻塞线程池线程、看门狗调度线程在正常运行期间重入系统启停，并在线程退出清理与线程局部对象析构期间保持有效。worker 调用 `ArCall` 会得到 `ArWouldDeadlock`，worker、阻塞线程池线程或看门狗调度线程（包括看门狗日志回调所在线程）在正常运行期间调用系统级 `Start` 或 `Stop` 会抛出 `std::logic_error`；系统停机过程中的停机线程、运行时线程（含看门狗调度线程）、清理或析构回调重入 `Stop` 会被安全忽略，避免等待自身或线程自 join，重入 `Start` 仍抛出 `std::logic_error`。看门狗日志回调不是开放启停的入口，若需要检查该拒绝契约，应在回调调用侧捕获预期的 `std::logic_error`，不要把违约调用当作未捕获异常处理。
 
 ## 2. 调度循环如何选任务
 
@@ -63,6 +64,10 @@ flowchart TB
 | `PayloadPool::mutex` | 各尺寸档的缓存列表 | `MessagePtr` 最后一次释放可以发生在其他线程。 |
 
 `changed.wait` 和 `wait_until` 睡眠时会释放相应的锁，醒来后重新检查条件。`Worker::changed` 用来通知某个 worker 有工作，`Pending::changed` 只用来通知对应的外部调用者。
+
+### 看门狗控制任务如何进入调度
+
+`Config::watchdogInterval` 大于 0 时，`Engine::Start` 在 `running` 发布前内部引导独立可靠性 Actor 并等待其就绪，不经过公开注册与寻址；调度线程按 `steady_clock` 到期点先结算上一轮未决目标，再获取新一轮目标。内部探针、应答与应答事件队列均有界。`Engine::WatchdogEnqueueRound` 在 `Engine::mutex` 内从 `instances` 筛选有效业务 Actor，把每目标至多一条的 `WatchdogProbe` 放入 `Cell` 的独立控制槽；目标 Worker 在 `NextTask` 中以公平轮换选中 `Task::Watchdog`，在目标 `Cell` 的调度上下文中由 `Cell::RespondWatchdog` 默认回应，不调用业务 `OnMessage`、不更新等待或空闲回收 `lastMessage`。完成通知与应答经内部事件队列交给可靠性 Actor，由它按系统世代、Actor 实例编号、轮次和实际应答时间与截止仲裁；首次超时在锁外写 `Warn` 日志。响应时间戳与事件入队在事件队列锁内线性化，`Watchdog::WaitForWork` 在同一把锁内切出当前已入队事件并判定本轮是否到期，`Watchdog::Run` 先处理该批事件再在到期标记下结算，因此截止前已入队的按时响应不会被跨截止处理误判为超时，截止切点之后才到达的应答不能消除超时，持续事件流量也最多延迟一个批次而不会饿死到期判定。目标退出或关闭时撤销对应待决项；系统停止先清理探测并回收可靠性调度线程，重启更换系统世代且不残留旧状态。看门狗不占用业务 Actor/Worker/协程限额或既有统计。
 
 ## 3. 从一行 Await 看切栈
 

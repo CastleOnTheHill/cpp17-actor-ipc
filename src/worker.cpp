@@ -30,6 +30,13 @@ static const char* StopReasonName(StopReason reason) {
 Cell::Cell(Worker& owner, std::unique_ptr<Actor> actor, Duration timeout)
     : owner(owner), actor(std::move(actor)), idleTimeout(timeout) {}
 
+void Cell::RespondWatchdog(const WatchdogProbe& probe) {
+    if (actor && probe.systemEpoch == owner.engine.epoch && probe.target == actor->Id()) {
+        owner.engine.watchdog.NotifyResponse(
+            WatchdogResponse{probe.systemEpoch, probe.target, probe.round, {}});
+    }
+}
+
 void Cell::Report(FiberId id, std::exception_ptr error) {
     ++owner.engine.errors;
     LogSafe(LogLevel::Error, [&](std::ostream& out) {
@@ -50,17 +57,37 @@ void Cell::Report(FiberId id, std::exception_ptr error) {
 
 Worker::Worker(Engine& engine) : engine(engine) {}
 
+static bool BusinessPending(const Cell& cell) {
+    return !cell.ready.empty() || !cell.mailbox.empty();
+}
+
+static bool WatchdogTurn(const Cell& cell, bool hasBusiness) {
+    return cell.watchdog.pending && (!hasBusiness || !cell.preferWatchdog);
+}
+
+static bool ResumeTurn(const Cell& cell) {
+    return !cell.ready.empty() && (cell.mailbox.empty() || !cell.preferMessage);
+}
+
 Task Worker::NextTask(Cell& cell, Time now, Time& wake) {
     auto deadline = cell.NextDeadline();
     if (deadline <= now) {
         return Task::Timer;
     }
-    if (!cell.ready.empty() && (cell.mailbox.empty() || !cell.preferMessage)) {
+    if (WatchdogTurn(cell, BusinessPending(cell))) {
+        cell.preferWatchdog = true;
+        watchdogProbe = cell.watchdog;
+        cell.watchdog.pending = false;
+        return Task::Watchdog;
+    }
+    if (ResumeTurn(cell)) {
         cell.preferMessage = true;
+        cell.preferWatchdog = false;
         return Task::Resume;
     }
     if (!cell.mailbox.empty()) {
         cell.preferMessage = false;
+        cell.preferWatchdog = false;
         message = std::move(cell.mailbox.front());
         cell.mailbox.pop_front();
         return Task::Message;
@@ -126,7 +153,10 @@ bool Worker::Select() {
 
 void Worker::Close() {
     auto& cell = *selected;
-    cell.closing = true;
+    {
+        std::lock_guard lock(engine.mutex);
+        cell.closing = true;
+    }
     LogLine(LogLevel::Info) << "actor stopping name=" << cell.actor->Name()
                             << " id=" << cell.actor->Id()
                             << " reason=" << StopReasonName(*cell.stopping);
@@ -140,10 +170,14 @@ void Worker::Close() {
             out << "OnStop failed name=" << cell.actor->Name() << " error=" << ErrorText(failure);
         });
     }
-    std::lock_guard lock(engine.mutex);
-    engine.FailCalls(cell.actor->Id());
-    engine.names.erase(cell.actor->Name());
-    engine.instances.erase(cell.actor->Id());
+    const auto id = cell.actor->Id();
+    {
+        std::lock_guard lock(engine.mutex);
+        engine.FailCalls(id);
+        engine.names.erase(cell.actor->Name());
+        engine.instances.erase(id);
+    }
+    engine.watchdog.NotifyTargetRemoved(engine.epoch, id);
 }
 
 void Worker::Execute() {
@@ -162,6 +196,9 @@ void Worker::Execute() {
         break;
     case Task::Timer:
         selected->UpdateWaits(nullptr);
+        break;
+    case Task::Watchdog:
+        selected->RespondWatchdog(watchdogProbe);
         break;
     case Task::Stop:
         Close();

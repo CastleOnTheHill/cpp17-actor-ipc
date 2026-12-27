@@ -55,6 +55,7 @@ C 头文件可直接给 C 编译器使用。系统生命周期和业务 Actor �
 | [wait.cpp](../src/wait.cpp) | `WaitNode::Update` → `UpdateBranches` | 叶子如何完成，组合如何短路或聚合。 |
 | [transport.cpp](../src/transport.cpp)、[frame.h](../src/frame.h) | `Listen`、`Send`、`Receive`、`ValidFrame` | 套接字路径、固定帧头、接收端路由校验和退出清理。 |
 | [blocking.cpp](../src/blocking.cpp)、[blocking.h](../src/blocking.h) | `Submit`、`WorkerLoop`、`AwaitBlocking` | 外部阻塞函数在独立线程池执行；池线程只更新独立操作状态并通知归属 worker，不直接接触 Fiber/Cell/Actor。 |
+| [watchdog.cpp](../src/watchdog.cpp)、[watchdog.h](../src/watchdog.h) | `WatchdogActor::OnTimer`、`Watchdog::WaitForWork`、`Watchdog::Run`、`Engine::WatchdogEnqueueRound`、`Cell::RespondWatchdog` | 每个 Engine 的专职可靠性 Actor 与独立调度资源；目标探针独立于业务邮箱并在目标 Cell 上下文中框架应答；事件队列锁内统一切批与到期判定，批内响应先按时间戳仲裁再结算，首次超时只记 `Warn` 日志；线程身份覆盖回调与 TLS 析构，停机撤销探测并回收线程。 |
 | [log.cpp](../src/log.cpp)、[log.h](../src/log.h) | `Log::Write`、`LogLine` | 所有日志的唯一下发入口；默认级别 `Warn`、默认输出 `std::cout`，回调按级别接收消息。 |
 
 ## 2. 练习沿一条调用链定位实现
@@ -134,6 +135,7 @@ typedef struct Temperature {
 | 内存生命周期 | [asan_fiber.cpp](../tests/asan_fiber.cpp)、[asan_lifetime.cpp](../tests/asan_lifetime.cpp) 检查切栈、栈红区、缓存复用和停机释放。 |
 | 多阶段业务 | [order_fulfillment.cpp](../examples/order_fulfillment.cpp) 验证相同流程在 1 和 4 个 worker 下的业务结果和清理计数。 |
 | 日志与 DFX | [logging.cpp](../tests/logging.cpp) 检查级别过滤、默认 `std::cout`、回调替换与恢复、回调异常和并发记录。 |
+| 调度看门狗 | [watchdog.cpp](../tests/watchdog.cpp) 检查周期探测、身份与轮次匹配、阻塞 Worker、启动阻塞、多 Worker 对照、正常挂起、满箱公平、空闲回收、动态目标、迟到/重复/跨系统回应、积压上界、停机重启、双进程隔离、到期批次仲裁、持续流量不饿死、启动失败回滚、回调启停拒绝与 TLS 析构重入有界子进程对照。 |
 
 ### 交付前检查
 

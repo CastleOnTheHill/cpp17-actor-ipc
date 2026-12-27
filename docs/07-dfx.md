@@ -59,8 +59,8 @@ actor_runtime::Log::SetHandler([](actor_runtime::LogLevel level, std::string_vie
 
 - 设置非空回调后，运行库不再写入 `std::cout`；调用 `Log::SetHandler({})` 恢复默认行为。
 - 回调在调用线程同步执行，并被内部锁串行化；同线程递归记录是允许的。不要保留 `message` 的视图，它只在回调期间有效。
-- 不要在回调中调用会获取运行库内部锁的接口或执行阻塞操作，回调应尽快把日志转交给业务日志后端。
-- 回调抛出的异常会被 `Log::Write` 吞掉，不影响业务线程和调度流程。
+- 不要在回调中调用会获取运行库内部锁的接口或执行阻塞操作，回调应尽快把日志转交给业务日志后端。看门狗超时日志回调运行在可靠性调度线程上；按运行库线程启停契约，正常运行期间在回调内直接调用 `ActorSystem::Start` 或 `ActorSystem::Stop` 属于违约用法，会抛出 `std::logic_error`，应在调用侧捕获预期拒绝异常而非依赖未捕获异常，不要把它当作系统启停入口；系统停机进行中重入 `Stop` 按运行时线程契约安全返回。
+- 回调抛出的异常会被 `Log::Write` 吞掉，不影响业务线程和调度流程。系统停机期间看门狗调度线程的 TLS 析构重入 `ActorSystem::Stop` 由线程身份契约安全忽略，不会与外层停机形成自 join；其余 TLS 析构仍不应启停系统。
 
 ## 2. 日志点与级别
 
@@ -74,9 +74,14 @@ actor_runtime::Log::SetHandler([](actor_runtime::LogLevel level, std::string_vie
 | `Engine::Register` | `actor registered name=... id=...` | `Info` |
 | `Engine::AssignIdentity` | `actor name in use name=...` | `Warn` |
 | `Engine::Register` | `actor limit reached limit=...` | `Warn` |
+| [watchdog.cpp](../src/watchdog.cpp) `WatchdogActor::SettleRound` | `watchdog timeout system=... epoch=... actor=... id=... round=... timeoutMs=... overdueMs=...`（每目标每轮首次超时，锁外记录） | `Warn` |
 | `Validate`、`CheckTimeout`、`AssignIdentity`、`Register` | 非法系统名、worker/栈配置、`maxMessageSize`、超时、Actor 名或过期实例 | `Debug` |
 | `Engine::Configure` | 空闲超时更新 `timeoutMs=...`、停止请求 `name=... id=...` | `Debug` |
 | `EnsureExitCleanup` | `atexit cleanup registration failed` | `Warn` |
+
+### 调度看门狗
+
+`WatchdogActor::SettleRound` 在应答期限到达且目标仍未按时应答时记录一次 `Warn`：字段包括系统名 `system`、系统世代 `epoch`、目标 Actor 名称 `actor` 与实例编号 `id`、轮次 `round`、配置周期 `timeoutMs` 以及超时量 `overdueMs`。只记录一次，不杀进程、不重启 Actor、不改变生命周期；共享 Worker 卡住可能引发多个目标的告警，不能仅据此判断根因。日志在释放运行时锁后写出；调度器内部异常不会传播到业务线程，启动阶段异常会使系统启动失败并回滚。
 
 ### Worker 与异常上报
 
@@ -149,6 +154,7 @@ actor_runtime::Log::SetHandler([](actor_runtime::LogLevel level, std::string_vie
 
 ## 4. 实现约定与测试
 
+- 看门狗调度线程通过 `watchdogThread` 加入运行时线程启停防护：调度线程从入口到 TLS 析构保持身份，正常运行时拒绝 `Start`/`Stop`，外部停机 `StoppingScope` 生效期间安全忽略 `Stop` 重入，切断线程与外部停机线程的 join 循环。
 - [src/log.cpp](../src/log.cpp) 用函数内静态对象保存全局阈值、锁和回调，并有意不释放日志状态，保证 `atexit` 和静态析构期间仍可记录日志。
 - 写日志在任意线程安全；判断级别、写默认流和调用回调都由日志模块串行化，递归回调使用递归锁避免同线程自锁。
 - `Log::Write` 在锁内对当前回调保存 `shared_ptr` 快照：回调中注销或替换自身不会提前销毁正在执行的闭包，旧闭包在回调返回后才释放，后续日志使用新的回调或恢复 `std::cout`。
